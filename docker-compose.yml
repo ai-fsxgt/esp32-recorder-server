@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: registry.cn-hangzhou.aliyuncs.com/ripper/postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: recorder
@@ -14,7 +14,7 @@ services:
       retries: 10
 
   s3:
-    image: rustfs/rustfs:latest
+    image: registry.cn-hangzhou.aliyuncs.com/ripper/rustfs:latest
     restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
