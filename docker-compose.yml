@@ -1,6 +1,5 @@
 x-server: &server
-  build: ./server
-  image: recorder-server
+  image: ghcr.io/ai-fsxgt/recorder-server:${IMAGE_TAG:-latest}
   restart: unless-stopped
   env_file: .env
   environment:
@@ -62,7 +61,7 @@ services:
         condition: service_started
 
   web:
-    build: ./web
+    image: ghcr.io/ai-fsxgt/recorder-web:${IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:
       - "${HTTP_PORT:-8000}:80"

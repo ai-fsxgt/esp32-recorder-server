@@ -45,7 +45,7 @@
    - 新建一个**普通用户**账号（例如"会议录音机"），开启听记功能，生成一个 **global** 权限的 API Key。
    - 在 Poco 后台把听记时长上限调到最长会议时长以上，并按会议室数量调大转写并发。
 2. 准备钉钉企业内部应用：拿到 AppKey、AppSecret、CorpId，在应用的登录配置中添加回调地址 `<PUBLIC_BASE_URL>/auth/dingtalk/callback`。
-3. 复制配置并填写：
+3. 服务器上只需要 `docker-compose.yml` 和 `.env` 两个文件。复制配置并填写，`IMAGE_TAG` 填要部署的版本号：
 
    ```bash
    cp .env.example .env
@@ -54,11 +54,13 @@
 4. 启动：
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
    首次启动会自动建表、创建存储桶和初始管理员账号。
 5. 打开 `http://<服务器>:<HTTP_PORT>/admin/` 登录管理后台；设备上的"上传服务器"填写这台服务器的地址和 `HTTP_PORT`。
+
+升级：把 `.env` 中的 `IMAGE_TAG` 改成新版本号，再执行 `docker compose pull && docker compose up -d`。
 
 `PUBLIC_BASE_URL` 是二维码里的地址，手机必须能访问；如果对外使用 HTTPS 域名，在前面再加一层 HTTPS 反向代理转发到 `HTTP_PORT` 即可。
 
@@ -80,6 +82,15 @@ pnpm dev
 ```
 
 修改数据模型后生成迁移：`uv run alembic revision --autogenerate -m "说明"`。
+
+## 发布版本
+
+推送 `v` 开头的标签，GitHub Actions 会构建 `recorder-server`、`recorder-web` 两个镜像推送到 ghcr，并自动创建 Release：
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
 ## 容量说明
 
