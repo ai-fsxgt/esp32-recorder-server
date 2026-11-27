@@ -21,7 +21,6 @@ export type Device = {
   reset_reason: string | null;
   recorder_state: string | null;
   recording_sec: number | null;
-  pending_uploads: number | null;
   sd_total_mb: number | null;
   sd_free_mb: number | null;
   first_seen_at: string;

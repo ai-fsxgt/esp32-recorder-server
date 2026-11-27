@@ -106,7 +106,6 @@ async def list_devices(
                 "reset_reason": d.reset_reason,
                 "recorder_state": d.recorder_state,
                 "recording_sec": d.recording_sec,
-                "pending_uploads": d.pending_uploads,
                 "sd_total_mb": d.sd_total_mb,
                 "sd_free_mb": d.sd_free_mb,
                 "first_seen_at": d.first_seen_at,

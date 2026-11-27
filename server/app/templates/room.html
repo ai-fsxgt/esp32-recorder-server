@@ -12,7 +12,6 @@
     h1 { margin: 0; font-size: 22px; }
     .live { margin: 12px 16px; padding: 16px; border-radius: 12px; background: #fff; font-size: 16px; }
     .live.recording { color: #d93026; }
-    .live.uploading { color: #e37400; }
     .live.idle { color: #888; }
     h2 { margin: 20px 20px 8px; font-size: 15px; color: #888; font-weight: normal; }
     .meeting { display: flex; align-items: center; justify-content: space-between; margin: 8px 16px;
@@ -61,7 +60,7 @@
       const el = document.getElementById("live");
       el.className = `live ${live.state}`;
       el.textContent = live.state === "recording" ? `● 会议进行中，已录制 ${formatClock(live.recording_sec)}`
-        : live.state === "uploading" ? "会议已结束，录音上传中…" : "当前没有进行中的会议";
+        : "当前没有进行中的会议";
     }
 
     function renderMeeting(m) {

@@ -37,7 +37,6 @@ class Heartbeat(BaseModel):
     reset_reason: str = Field(max_length=32)
     recorder_state: str = Field(max_length=16)
     recording_sec: int
-    pending_uploads: int
     sd_total_mb: int
     sd_free_mb: int
 

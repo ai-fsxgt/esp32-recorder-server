@@ -58,8 +58,6 @@ async def room_data(
     recording = [d for d in devices if d.recorder_state in ("recording", "paused")]
     if recording:
         live = {"state": "recording", "recording_sec": max(d.recording_sec or 0 for d in recording)}
-    elif any(d.pending_uploads for d in devices):
-        live = {"state": "uploading"}
     else:
         live = {"state": "idle"}
 

@@ -31,7 +31,6 @@ class Device(Base):
     reset_reason: Mapped[str | None] = mapped_column(String(32))
     recorder_state: Mapped[str | None] = mapped_column(String(16))
     recording_sec: Mapped[int | None] = mapped_column(Integer)
-    pending_uploads: Mapped[int | None] = mapped_column(Integer)
     sd_total_mb: Mapped[int | None] = mapped_column(Integer)
     sd_free_mb: Mapped[int | None] = mapped_column(Integer)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

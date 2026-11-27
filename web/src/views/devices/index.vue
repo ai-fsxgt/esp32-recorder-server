@@ -58,7 +58,6 @@ onMounted(load);
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="pending_uploads" label="待上传" width="80" />
       <el-table-column prop="firmware_version" label="固件" width="80" />
       <el-table-column prop="ip" label="IP" width="130" />
       <el-table-column label="信号" width="90">
