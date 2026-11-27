@@ -1,0 +1,277 @@
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.api.media import media_path
+from app.db import get_session
+from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, Room
+from app.security import ADMIN_TOKEN_TTL, create_token, require_admin, verify_password
+from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version, room_url
+from app.storage import storage
+
+router = APIRouter(prefix="/admin/api")
+protected = APIRouter(dependencies=[Depends(require_admin)])
+
+# First byte of every ESP32 application image.
+_ESP_IMAGE_MAGIC = b"\xe9"
+
+
+class Pagination(BaseModel):
+    page: int
+    page_size: int
+
+
+def _pagination(
+    page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 20
+) -> Pagination:
+    return Pagination(page=page, page_size=page_size)
+
+
+async def _paginate(session: AsyncSession, stmt: Select, pagination: Pagination) -> tuple[list, int]:
+    total = await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
+    rows = (
+        await session.execute(stmt.offset((pagination.page - 1) * pagination.page_size).limit(pagination.page_size))
+    ).all()
+    return rows, total
+
+
+def _beijing_midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=BEIJING)
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@router.post("/login")
+async def login(body: LoginRequest, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    admin = await session.scalar(select(AdminUser).where(AdminUser.username == body.username))
+    if admin is None or not verify_password(body.password, admin.password_hash):
+        raise HTTPException(401, "用户名或密码错误")
+    return {
+        "access_token": create_token("admin", {"sub": admin.username}, ADMIN_TOKEN_TTL),
+        "expires_at": (datetime.now(UTC) + ADMIN_TOKEN_TTL).isoformat(),
+        "username": admin.username,
+    }
+
+
+@protected.get("/dashboard")
+async def dashboard(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
+    online = Device.last_seen_at >= func.now() - ONLINE_WINDOW
+    today = _beijing_midnight(datetime.now(BEIJING).date())
+    return {
+        "device_total": await session.scalar(select(func.count()).select_from(Device)),
+        "device_online": await session.scalar(select(func.count()).where(online)),
+        "device_recording": await session.scalar(
+            select(func.count()).where(online, Device.recorder_state.in_(("recording", "paused")))
+        ),
+        "meeting_today": await session.scalar(select(func.count()).where(Meeting.started_at >= today)),
+        "meeting_failed": await session.scalar(select(func.count()).where(Meeting.status == "failed")),
+    }
+
+
+@protected.get("/devices")
+async def list_devices(
+    status: Literal["online", "offline"] | None = None,
+    keyword: str | None = None,
+    pagination: Pagination = Depends(_pagination),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    stmt = select(Device, Room.name).join(Room).order_by(Device.last_seen_at.desc())
+    online = Device.last_seen_at >= func.now() - ONLINE_WINDOW
+    if status == "online":
+        stmt = stmt.where(online)
+    elif status == "offline":
+        stmt = stmt.where(~online)
+    if keyword:
+        stmt = stmt.where(or_(Device.device_id.ilike(f"%{keyword}%"), Room.name.ilike(f"%{keyword}%")))
+    rows, total = await _paginate(session, stmt, pagination)
+    now = datetime.now(UTC)
+    return {
+        "items": [
+            {
+                "device_id": d.device_id,
+                "room_name": room_name,
+                "online": d.last_seen_at >= now - ONLINE_WINDOW,
+                "firmware_version": d.firmware_version,
+                "ip": d.ip,
+                "rssi": d.rssi,
+                "uptime_sec": d.uptime_sec,
+                "reset_reason": d.reset_reason,
+                "recorder_state": d.recorder_state,
+                "recording_sec": d.recording_sec,
+                "pending_uploads": d.pending_uploads,
+                "sd_total_mb": d.sd_total_mb,
+                "sd_free_mb": d.sd_free_mb,
+                "first_seen_at": d.first_seen_at,
+                "last_seen_at": d.last_seen_at,
+            }
+            for d, room_name in rows
+        ],
+        "total": total,
+    }
+
+
+@protected.get("/rooms")
+async def list_rooms(
+    keyword: str | None = None,
+    pagination: Pagination = Depends(_pagination),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    device_count = select(func.count()).where(Device.room_id == Room.id).scalar_subquery()
+    stmt = select(Room, device_count).order_by(Room.name)
+    if keyword:
+        stmt = stmt.where(Room.name.ilike(f"%{keyword}%"))
+    rows, total = await _paginate(session, stmt, pagination)
+    return {
+        "items": [
+            {"id": r.id, "name": r.name, "url": room_url(r), "device_count": count, "created_at": r.created_at}
+            for r, count in rows
+        ],
+        "total": total,
+    }
+
+
+@protected.get("/meetings")
+async def list_meetings(
+    room_id: int | None = None,
+    device_id: str | None = None,
+    status: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    pagination: Pagination = Depends(_pagination),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    stmt = select(Meeting, Room.name).join(Room).order_by(Meeting.started_at.desc())
+    if room_id is not None:
+        stmt = stmt.where(Meeting.room_id == room_id)
+    if device_id:
+        stmt = stmt.where(Meeting.device_id == device_id)
+    if status:
+        stmt = stmt.where(Meeting.status == status)
+    if start_date:
+        stmt = stmt.where(Meeting.started_at >= _beijing_midnight(start_date))
+    if end_date:
+        stmt = stmt.where(Meeting.started_at < _beijing_midnight(end_date + timedelta(days=1)))
+    rows, total = await _paginate(session, stmt, pagination)
+    return {
+        "items": [
+            {
+                "id": m.id,
+                "room_id": m.room_id,
+                "room_name": room_name,
+                "device_id": m.device_id,
+                "file_name": m.file_name,
+                "started_at": m.started_at,
+                "duration_sec": m.duration_sec,
+                "wav_size": m.wav_size,
+                "status": m.status,
+                "view_url": m.view_url,
+                "error_message": m.error_message,
+                "audio_url": media_path(m.audio_key, "audio/mpeg")
+                if m.audio_key
+                else media_path(m.wav_key, "audio/wav"),
+            }
+            for m, room_name in rows
+        ],
+        "total": total,
+    }
+
+
+@protected.post("/meetings/{meeting_id}/retry")
+async def retry_meeting(meeting_id: int, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
+    meeting = await session.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(404, "会议不存在")
+    if meeting.status != "failed":
+        raise HTTPException(409, "只有处理失败的会议可以重试")
+    meeting.status = "uploaded"
+    meeting.attempts = 0
+    meeting.next_run_at = func.now()
+    meeting.locked_until = None
+    meeting.error_message = None
+    meeting.transcriber = None
+    meeting.transcriber_ref = None
+    meeting.view_url = None
+    await session.commit()
+    return {"ok": True}
+
+
+@protected.get("/log-reports")
+async def list_log_reports(
+    device_id: str | None = None,
+    pagination: Pagination = Depends(_pagination),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    stmt = select(LogReport).options(selectinload(LogReport.files)).order_by(LogReport.created_at.desc())
+    if device_id:
+        stmt = stmt.where(LogReport.device_id == device_id)
+    rows, total = await _paginate(session, stmt, pagination)
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "device_id": r.device_id,
+                "room_name": r.room_name,
+                "firmware_version": r.firmware_version,
+                "created_at": r.created_at,
+                "files": [
+                    {
+                        "file_name": f.file_name,
+                        "size": f.size,
+                        "url": media_path(f.object_key, "text/plain; charset=utf-8"),
+                    }
+                    for f in r.files
+                ],
+            }
+            for (r,) in rows
+        ],
+        "total": total,
+    }
+
+
+@protected.get("/firmware")
+async def list_firmware(session: AsyncSession = Depends(get_session)) -> list[dict[str, Any]]:
+    releases = (await session.scalars(select(FirmwareRelease).order_by(FirmwareRelease.created_at.desc()))).all()
+    return [
+        {
+            "version": r.version,
+            "size": r.size,
+            "note": r.note,
+            "created_at": r.created_at,
+            "url": f"/firmware/{r.version}.bin",
+        }
+        for r in releases
+    ]
+
+
+@protected.post("/firmware")
+async def upload_firmware(
+    version: Annotated[str, Form()],
+    file: UploadFile,
+    note: Annotated[str, Form()] = "",
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, bool]:
+    if not VERSION_PATTERN.match(version):
+        raise HTTPException(400, "版本号格式应为 主版本.次版本.修订号，例如 1.2.0")
+    latest = await latest_firmware_version(session)
+    if latest is not None and parse_version(version) <= parse_version(latest):
+        raise HTTPException(400, f"版本号必须高于当前最新版本 {latest}")
+    if await file.read(1) != _ESP_IMAGE_MAGIC:
+        raise HTTPException(400, "不是有效的固件文件")
+    await file.seek(0)
+
+    key = f"firmware/{version}.bin"
+    await storage.put_stream(key, file.file, file.size, "application/octet-stream")
+    session.add(FirmwareRelease(version=version, object_key=key, size=file.size, note=note))
+    await session.commit()
+    return {"ok": True}
+
+
+router.include_router(protected)

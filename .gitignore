@@ -1,0 +1,6 @@
+/.env
+server/.env
+.DS_Store
+.idea
+__pycache__/
+server/.venv/

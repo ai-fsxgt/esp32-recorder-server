@@ -1,0 +1,80 @@
+import asyncio
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from app.config import settings
+from app.transcriber.base import SubmitResult, TranscriptionStatus, Transcriber
+
+_CONTENT_TYPE = "audio/mpeg"
+# Poco AI note status -> our status.
+_STATUS_MAP = {
+    "uploading": "queued",
+    "queued": "queued",
+    "transcribing": "transcribing",
+    "summarizing": "summarizing",
+    "completed": "completed",
+    "failed": "failed",
+    "cancelled": "failed",
+}
+
+
+class PocoTranscriber(Transcriber):
+    """Poco AI notes, owned by a dedicated Poco account and opened through a public share link."""
+
+    name = "poco"
+
+    def __init__(self) -> None:
+        self._client = httpx.AsyncClient(base_url=settings.poco_base_url, timeout=60)
+        self._token: str | None = None
+        self._token_refresh_at = 0.0
+
+    async def _auth_headers(self) -> dict[str, str]:
+        if self._token is None or time.monotonic() >= self._token_refresh_at:
+            response = await self._client.post(
+                "/openapi/v1/auth/token",
+                json={"grant_type": "api_key"},
+                headers={"Authorization": f"Bearer {settings.poco_api_key}"},
+            )
+            response.raise_for_status()
+            data = response.json()
+            self._token = data["access_token"]
+            self._token_refresh_at = time.monotonic() + data["expires_in"] * 0.8
+        return {"Authorization": f"Bearer {self._token}"}
+
+    async def _call(self, method: str, path: str, json: dict[str, Any] | None = None) -> dict[str, Any]:
+        response = await self._client.request(method, path, json=json, headers=await self._auth_headers())
+        if response.status_code == 401:
+            self._token = None
+        response.raise_for_status()
+        return response.json()["data"]
+
+    async def submit(self, audio_path: Path, file_name: str) -> SubmitResult:
+        content = await asyncio.to_thread(audio_path.read_bytes)
+        note = await self._call(
+            "POST", "/api/v1/ai-notes", {"file_name": file_name, "file_size": len(content), "content_type": _CONTENT_TYPE}
+        )
+        # The presigned URL is signed with the content type, so it must match.
+        upload = await self._client.put(note["upload_url"], content=content, headers={"Content-Type": _CONTENT_TYPE})
+        upload.raise_for_status()
+        await self._call("POST", f"/api/v1/ai-notes/{note['note_id']}/complete-upload", {})
+        share = await self._call(
+            "POST",
+            "/api/v1/shares",
+            {"share_type": "ai_note", "resource_ref": {"note_id": note["note_id"]}, "access_scope": "public"},
+        )
+        return SubmitResult(
+            ref=str(note["note_id"]), view_url=f"{settings.poco_web_url}/zh/share/s/{share['share_code']}"
+        )
+
+    async def get_status(self, ref: str) -> TranscriptionStatus:
+        try:
+            note = await self._call("GET", f"/api/v1/ai-notes/{ref}")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return TranscriptionStatus("failed", "听记已在 Poco 中被删除")
+            raise
+        status = _STATUS_MAP[note["status"]]
+        return TranscriptionStatus(status, note.get("error_message") if status == "failed" else None)

@@ -1,0 +1,94 @@
+import { http } from "@/utils/http";
+
+export type Page<T> = { items: T[]; total: number };
+
+export type Dashboard = {
+  device_total: number;
+  device_online: number;
+  device_recording: number;
+  meeting_today: number;
+  meeting_failed: number;
+};
+
+export type Device = {
+  device_id: string;
+  room_name: string;
+  online: boolean;
+  firmware_version: string;
+  ip: string | null;
+  rssi: number | null;
+  uptime_sec: number | null;
+  reset_reason: string | null;
+  recorder_state: string | null;
+  recording_sec: number | null;
+  pending_uploads: number | null;
+  sd_total_mb: number | null;
+  sd_free_mb: number | null;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type Room = {
+  id: number;
+  name: string;
+  url: string;
+  device_count: number;
+  created_at: string;
+};
+
+export type Meeting = {
+  id: number;
+  room_id: number;
+  room_name: string;
+  device_id: string;
+  file_name: string;
+  started_at: string;
+  duration_sec: number;
+  wav_size: number;
+  status: string;
+  view_url: string | null;
+  error_message: string | null;
+  audio_url: string;
+};
+
+export type LogReport = {
+  id: number;
+  device_id: string;
+  room_name: string;
+  firmware_version: string;
+  created_at: string;
+  files: { file_name: string; size: number; url: string }[];
+};
+
+export type Firmware = {
+  version: string;
+  size: number;
+  note: string;
+  created_at: string;
+  url: string;
+};
+
+export const getDashboard = () => http.get<Dashboard>("/dashboard");
+
+export const getDevices = (params: object) =>
+  http.get<Page<Device>>("/devices", { params });
+
+export const getRooms = (params: object) =>
+  http.get<Page<Room>>("/rooms", { params });
+
+export const getMeetings = (params: object) =>
+  http.get<Page<Meeting>>("/meetings", { params });
+
+export const retryMeeting = (id: number) => http.post(`/meetings/${id}/retry`);
+
+export const getLogReports = (params: object) =>
+  http.get<Page<LogReport>>("/log-reports", { params });
+
+export const getFirmware = () => http.get<Firmware[]>("/firmware");
+
+export const uploadFirmware = (data: FormData) =>
+  http.post(
+    "/firmware",
+    { data, headers: { "Content-Type": "multipart/form-data" } },
+    { timeout: 300000 }
+  );

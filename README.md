@@ -1,0 +1,89 @@
+# recorder-server
+
+会议录音机后台。开发板（ESP32-P4 会议录音机）把录音上传到这里，后台自动转码并提交到 Poco 听记，生成会议纪要。参会人扫设备上的二维码，钉钉登录后打开会议室页面，查看各场会议的处理进度和纪要。
+
+设备接口契约以固件仓库的 `docs/upload-api.md` 为准，本服务按该文档实现。
+
+## 架构
+
+| 服务 | 作用 |
+|---|---|
+| `web` | Nginx：管理后台静态页面（`/admin/`），其余请求转发给 `api` |
+| `api` | FastAPI：设备接口、会议室页面、钉钉登录、管理后台接口 |
+| `worker` | 后台任务：WAV 转 mp3 → 提交转写 → 查询进度；定期删除过期的原始 WAV |
+| `postgres` | 数据库 |
+| `s3` | RustFS 对象存储（S3 协议），存放录音、日志、固件 |
+
+`api` 和 `worker` 都不保存本地状态，可以多开：`api` 用 `API_WORKERS` 调进程数，`worker` 用 `WORKER_REPLICAS` 调容器数。多个 worker 通过数据库 `FOR UPDATE SKIP LOCKED` 领取任务，互不冲突。
+
+### 会议处理流程
+
+```
+设备上传 WAV ──▶ uploaded ──▶ processing（转码、提交）──▶ queued ──▶ transcribing ──▶ summarizing ──▶ completed
+                                    │ 失败：2、4、8、16 分钟后重试，共 5 次
+                                    ▼
+                                  failed（管理后台可手动重试）
+```
+
+- 转写服务通过 `app/transcriber/base.py` 的接口接入，目前实现是 Poco（`app/transcriber/poco.py`）。更换转写服务只需新增一个实现，设备和固件都不用改。
+- 所有会议的听记都属于 Poco 上一个专用账号，参会人通过 Poco 的公开分享链接查看纪要。
+
+### 地址
+
+| 路径 | 说明 |
+|---|---|
+| `/api/recordings`、`/api/heartbeat`、`/api/logs`、`/api/firmware/latest` | 设备接口 |
+| `/firmware/<版本>.bin` | 固件下载 |
+| `/rooms/<code>` | 会议室页面（二维码地址），需要钉钉登录 |
+| `/auth/dingtalk/callback` | 钉钉登录回调 |
+| `/admin/` | 管理后台 |
+| `/media/<token>` | 有时效的音频、日志下载链接 |
+
+## 部署
+
+1. 准备 Poco：
+   - 新建一个**普通用户**账号（例如"会议录音机"），开启听记功能，生成一个 **global** 权限的 API Key。
+   - 在 Poco 后台把听记时长上限调到最长会议时长以上，并按会议室数量调大转写并发。
+2. 准备钉钉企业内部应用：拿到 AppKey、AppSecret、CorpId，在应用的登录配置中添加回调地址 `<PUBLIC_BASE_URL>/auth/dingtalk/callback`。
+3. 复制配置并填写：
+
+   ```bash
+   cp .env.example .env
+   ```
+
+4. 启动：
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   首次启动会自动建表、创建存储桶和初始管理员账号。
+5. 打开 `http://<服务器>:<HTTP_PORT>/admin/` 登录管理后台；设备上的"上传服务器"填写这台服务器的地址和 `HTTP_PORT`。
+
+`PUBLIC_BASE_URL` 是二维码里的地址，手机必须能访问；如果对外使用 HTTPS 域名，在前面再加一层 HTTPS 反向代理转发到 `HTTP_PORT` 即可。
+
+## 本地开发
+
+```bash
+# 后端（需要本机安装 ffmpeg）
+cd server
+cp ../.env.example .env   # 再补充 DATABASE_URL 和 S3_ENDPOINT（compose 部署时由 docker-compose.yml 注入）
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.main:app --port 8100 --reload
+uv run python -m app.worker
+
+# 前端（开发服务器把 /admin/api、/media、/firmware 代理到 localhost:8100）
+cd web
+pnpm install
+pnpm dev
+```
+
+修改数据模型后生成迁移：`uv run alembic revision --autogenerate -m "说明"`。
+
+## 容量说明
+
+- 心跳每台设备每分钟一次，每次只更新一行设备状态，不保存历史。
+- 每个 `api` 进程同时最多接收 `MAX_CONCURRENT_UPLOADS` 个录音上传，超出的直接返回 503（在读取请求体之前），由设备稍后重试。
+- 转写速度取决于 Poco 的转写并发，会议多时在 Poco 侧扩容。
+- 原始 WAV 保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 14 MB/小时）。

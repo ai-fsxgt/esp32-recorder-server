@@ -1,0 +1,74 @@
+x-server: &server
+  build: ./server
+  image: recorder-server
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://recorder:${POSTGRES_PASSWORD}@postgres:5432/recorder
+    S3_ENDPOINT: s3:9000
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recorder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: recorder
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "recorder"]
+      interval: 5s
+      retries: 10
+
+  s3:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+    volumes:
+      - s3_data:/data
+
+  migrate:
+    <<: *server
+    restart: "no"
+    command: alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    command: >
+      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2}
+      --proxy-headers --forwarded-allow-ips=*
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      s3:
+        condition: service_started
+
+  worker:
+    <<: *server
+    command: python -m app.worker
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      s3:
+        condition: service_started
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8000}:80"
+    depends_on:
+      - api
+
+volumes:
+  pg_data:
+  s3_data:

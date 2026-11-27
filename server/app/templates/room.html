@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ room.name }}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+           background: #f5f6f8; color: #222; }
+    header { padding: 24px 20px 8px; }
+    h1 { margin: 0; font-size: 22px; }
+    .live { margin: 12px 16px; padding: 16px; border-radius: 12px; background: #fff; font-size: 16px; }
+    .live.recording { color: #d93026; }
+    .live.uploading { color: #e37400; }
+    .live.idle { color: #888; }
+    h2 { margin: 20px 20px 8px; font-size: 15px; color: #888; font-weight: normal; }
+    .meeting { display: flex; align-items: center; justify-content: space-between; margin: 8px 16px;
+               padding: 14px 16px; border-radius: 12px; background: #fff; color: inherit; text-decoration: none; }
+    .meeting .time { font-size: 16px; }
+    .meeting .duration { margin-top: 4px; font-size: 13px; color: #999; }
+    .status { font-size: 14px; color: #1a73e8; white-space: nowrap; }
+    .status.failed { color: #d93026; }
+    .status.completed { color: #188038; }
+    .empty, .more { margin: 24px; text-align: center; color: #999; font-size: 14px; }
+    .more { color: #1a73e8; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header><h1>{{ room.name }}</h1></header>
+  <div id="live" class="live idle">加载中…</div>
+  <h2>会议记录</h2>
+  <div id="meetings"></div>
+  <div id="more" class="more" hidden>加载更多</div>
+
+  <script>
+    const DATA_URL = "/rooms/{{ room.code }}/data";
+    const STATUS_TEXT = {
+      uploaded: "准备转写", processing: "准备转写", queued: "排队转写中", transcribing: "转写中",
+      summarizing: "生成纪要中", completed: "查看纪要 ›", failed: "处理失败",
+    };
+    let page = 1;
+
+    function formatDuration(sec) {
+      const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+      return h > 0 ? `${h}小时${m}分钟` : m > 0 ? `${m}分钟` : `${s}秒`;
+    }
+
+    function formatClock(sec) {
+      return [Math.floor(sec / 3600), Math.floor(sec % 3600 / 60), sec % 60]
+        .map(n => String(n).padStart(2, "0")).join(":");
+    }
+
+    function formatTime(iso) {
+      const d = new Date(iso);
+      const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+    }
+
+    function renderLive(live) {
+      const el = document.getElementById("live");
+      el.className = `live ${live.state}`;
+      el.textContent = live.state === "recording" ? `● 会议进行中，已录制 ${formatClock(live.recording_sec)}`
+        : live.state === "uploading" ? "会议已结束，录音上传中…" : "当前没有进行中的会议";
+    }
+
+    function renderMeeting(m) {
+      const el = document.createElement(m.view_url ? "a" : "div");
+      el.className = "meeting";
+      if (m.view_url) el.href = m.view_url;
+      el.innerHTML = '<div><div class="time"></div><div class="duration"></div></div><div class="status"></div>';
+      el.querySelector(".time").textContent = formatTime(m.started_at);
+      el.querySelector(".duration").textContent = formatDuration(m.duration_sec);
+      const status = el.querySelector(".status");
+      status.classList.add(m.status);
+      status.textContent = STATUS_TEXT[m.status];
+      return el;
+    }
+
+    async function load(targetPage) {
+      const res = await fetch(`${DATA_URL}?page=${targetPage}`);
+      if (res.status === 401) { location.reload(); return; }
+      const data = await res.json();
+      renderLive(data.live);
+      const list = document.getElementById("meetings");
+      if (targetPage === 1) list.replaceChildren();
+      data.meetings.forEach(m => list.appendChild(renderMeeting(m)));
+      if (targetPage === 1 && data.meetings.length === 0) {
+        list.innerHTML = '<div class="empty">暂无会议记录</div>';
+      }
+      page = targetPage;
+      document.getElementById("more").hidden = !data.has_more;
+    }
+
+    document.getElementById("more").onclick = () => load(page + 1);
+    load(1);
+    // Keep the newest meeting's status fresh while the visitor stays on the first page.
+    setInterval(() => { if (page === 1) load(1); }, 10000);
+  </script>
+</body>
+</html>
