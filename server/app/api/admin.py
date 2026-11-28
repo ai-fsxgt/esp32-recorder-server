@@ -194,23 +194,26 @@ async def list_room_members(
 
 class MemberCreate(BaseModel):
     job_number: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=64)
 
 
 @protected.post("/rooms/{room_id}/members")
 async def add_room_member(
     room_id: int, body: MemberCreate, session: AsyncSession = Depends(get_session)
 ) -> dict[str, bool]:
-    """People who signed in before are found by employee number; others only when their userid is it."""
+    """People who signed in before are found by employee number; others by name in DingTalk, then employee number."""
     await _get_room(session, room_id)
     job_number = body.job_number.strip()
+    name = body.name.strip()
     user_id = await session.scalar(select(User.id).where(User.job_number == job_number))
     if user_id is None:
         try:
-            member = await dingtalk.find_member(job_number)
+            namesakes = await dingtalk.search_members(name)
         except dingtalk.DingtalkError as e:
             raise HTTPException(502, str(e)) from e
-        if member is None or member.job_number != job_number:
-            raise HTTPException(404, f"没有找到工号 {job_number}，请让对方先扫一次会议二维码再添加")
+        member = next((m for m in namesakes if m.job_number == job_number), None)
+        if member is None:
+            raise HTTPException(404, f"钉钉里没有找到姓名为 {name}、工号为 {job_number} 的成员")
         user_id = await session.scalar(
             pg_insert(User)
             .values(dingtalk_userid=member.userid, name=member.name, job_number=member.job_number)

@@ -89,8 +89,10 @@ export const updateRoom = (id: number, data: { auto_push: boolean }) =>
 export const getRoomMembers = (roomId: number, params: object) =>
   http.get<Page<RoomMember>>(`/rooms/${roomId}/members`, { params });
 
-export const addRoomMember = (roomId: number, jobNumber: string) =>
-  http.post(`/rooms/${roomId}/members`, { data: { job_number: jobNumber } });
+export const addRoomMember = (
+  roomId: number,
+  data: { job_number: string; name: string }
+) => http.post(`/rooms/${roomId}/members`, { data });
 
 export const removeRoomMember = (roomId: number, userId: number) =>
   http.request("delete", `/rooms/${roomId}/members/${userId}`);

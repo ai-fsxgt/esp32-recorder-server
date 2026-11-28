@@ -15,6 +15,8 @@ _OAPI_BASE = "https://oapi.dingtalk.com"
 _NOT_MEMBER_ERRCODE = 60121
 _INTERNAL_CONTACT_TYPE = 0
 _EMPLOYEE_USERID = re.compile(r"\d{4,8}")
+# Upper bound of one page; far more than people sharing a name.
+_SEARCH_SIZE = 100
 
 _app_token: str | None = None
 _app_token_refresh_at = 0.0
@@ -148,14 +150,17 @@ async def fetch_user_by_auth_code(code: str) -> DingtalkUser:
         return await _get_member(client, info["userid"])
 
 
-async def find_member(userid: str) -> DingtalkUser | None:
+async def search_members(name: str) -> list[DingtalkUser]:
+    """Members whose name is exactly the given one; namesakes are told apart by job_number."""
     async with httpx.AsyncClient(timeout=10) as client:
-        try:
-            return await _get_member(client, userid)
-        except DingtalkError as e:
-            if e.errcode == _NOT_MEMBER_ERRCODE:
-                return None
-            raise
+        token = await _get_app_token(client)
+        response = await client.post(
+            f"{_API_BASE}/v1.0/contact/users/search",
+            headers={"x-acs-dingtalk-access-token": token},
+            json={"queryWord": name, "offset": 0, "size": _SEARCH_SIZE, "fullMatchField": 1},
+        )
+        response.raise_for_status()
+        return [await _get_member(client, userid) for userid in response.json()["list"]]
 
 
 async def send_work_notification(userids: list[str], msg: dict[str, Any]) -> None:
