@@ -25,9 +25,8 @@ export default ({ mode }: ConfigEnv): UserConfigExport => {
       host: "0.0.0.0",
       // 本地跨域代理 https://cn.vitejs.dev/config/server-options.html#server-proxy
       proxy: {
-        "/admin/api": "http://localhost:8100",
-        "/media": "http://localhost:8100",
-        "/firmware": "http://localhost:8100"
+        "^/(admin/api|api|firmware|media|m|rooms|auth)/":
+          "http://localhost:8100"
       },
       // 预热文件以提前转换和缓存结果，降低启动期间的初始页面加载时长并防止转换瀑布
       warmup: {

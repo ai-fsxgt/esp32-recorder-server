@@ -88,7 +88,7 @@ uv sync
 uv run alembic upgrade head
 uv run uvicorn app.main:app --port 8100 --reload   # 接口和后台任务一起运行；.env 设 TASK_PULL_ENABLED=false 可不处理会议（也就不需要 ffmpeg）
 
-# 前端（开发服务器把 /admin/api、/media、/firmware 代理到 localhost:8100）
+# 前端（开发端口是唯一入口，和生产的 HTTP_PORT 一样：除管理后台页面外的请求都代理到 localhost:8100；设备和 PUBLIC_BASE_URL 都填这个端口）
 cd web
 pnpm install
 pnpm dev
