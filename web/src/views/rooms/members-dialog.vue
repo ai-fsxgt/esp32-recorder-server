@@ -20,20 +20,21 @@ const { items, total, loading, pagination, load } = usePagedList(
   reactive({})
 );
 
-const jobNumber = ref("");
+const form = reactive({ job_number: "", name: "" });
 const adding = ref(false);
 
 async function onAdd() {
-  const value = jobNumber.value.trim();
-  if (!value) return;
+  const data = { job_number: form.job_number.trim(), name: form.name.trim() };
+  if (!data.job_number || !data.name) return;
   adding.value = true;
   try {
-    await addRoomMember(props.room.id, value);
+    await addRoomMember(props.room.id, data);
   } finally {
     adding.value = false;
   }
   message("已添加", { type: "success" });
-  jobNumber.value = "";
+  form.job_number = "";
+  form.name = "";
   load();
   emit("changed");
 }
@@ -70,10 +71,18 @@ onMounted(load);
     <el-form :inline="true" @submit.prevent="onAdd">
       <el-form-item label="工号">
         <el-input
-          v-model="jobNumber"
-          placeholder="输入工号添加"
+          v-model="form.job_number"
+          placeholder="工号"
           clearable
-          class="w-48!"
+          class="w-36!"
+        />
+      </el-form-item>
+      <el-form-item label="姓名">
+        <el-input
+          v-model="form.name"
+          placeholder="钉钉里的姓名"
+          clearable
+          class="w-36!"
         />
       </el-form-item>
       <el-form-item>
