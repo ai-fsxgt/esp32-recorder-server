@@ -50,7 +50,7 @@ onMounted(load);
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="录音" width="120">
+      <el-table-column label="录音" width="400">
         <template #default="{ row }">
           {{ recorderStateText[row.recorder_state] ?? "-" }}
           <span v-if="row.recorder_state !== 'idle' && row.recording_sec">
@@ -74,7 +74,7 @@ onMounted(load);
           <template v-else>-</template>
         </template>
       </el-table-column>
-      <el-table-column label="运行时长" width="110">
+      <el-table-column label="运行时长" width="300">
         <template #default="{ row }">
           {{ formatDuration(row.uptime_sec) }}
         </template>

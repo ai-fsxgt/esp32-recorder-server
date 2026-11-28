@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessageBox } from "element-plus";
+import QRCode from "qrcode";
 import {
   type Meeting,
   type Room,
@@ -73,6 +74,17 @@ const statusTagType: Record<string, "success" | "danger" | "info" | "primary"> =
 
 const playing = ref<Meeting | null>(null);
 
+const qrMeeting = ref<Meeting | null>(null);
+const qrImage = ref("");
+
+async function showQrCode(meeting: Meeting) {
+  qrImage.value = await QRCode.toDataURL(meeting.scan_url, {
+    width: 260,
+    margin: 1
+  });
+  qrMeeting.value = meeting;
+}
+
 async function onRetry(meeting: Meeting) {
   await ElMessageBox.confirm("将重新转码并提交转写，确定重试吗？", "重试", {
     type: "warning"
@@ -142,7 +154,7 @@ onMounted(load);
       </el-table-column>
       <el-table-column prop="room_name" label="会议室" min-width="120" />
       <el-table-column prop="device_id" label="设备编号" width="120" />
-      <el-table-column label="时长" width="110">
+      <el-table-column label="时长" width="240">
         <template #default="{ row }">
           {{ formatDuration(row.duration_sec) }}
         </template>
@@ -164,7 +176,7 @@ onMounted(load);
           </el-tooltip>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="220" fixed="right">
         <template #default="{ row }">
           <el-button
             v-if="row.audio_url"
@@ -173,6 +185,9 @@ onMounted(load);
             @click="playing = row"
           >
             播放
+          </el-button>
+          <el-button link type="primary" @click="showQrCode(row)">
+            二维码
           </el-button>
           <el-button
             v-if="row.status === 'failed'"
@@ -211,6 +226,22 @@ onMounted(load);
         autoplay
         class="w-full"
       />
+    </el-dialog>
+
+    <el-dialog
+      :model-value="qrMeeting !== null"
+      title="会议二维码"
+      width="360"
+      align-center
+      @close="qrMeeting = null"
+    >
+      <div v-if="qrMeeting" class="flex flex-col items-center text-center">
+        <img :src="qrImage" alt="会议二维码" class="size-65" />
+        <div class="mt-3 font-semibold">{{ qrMeeting.room_name }}</div>
+        <div class="mt-1 text-sm text-gray-400">
+          {{ formatTime(qrMeeting.started_at) }}
+        </div>
+      </div>
     </el-dialog>
   </el-card>
 </template>

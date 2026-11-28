@@ -13,7 +13,7 @@ from app.api.media import media_path
 from app.db import get_session
 from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, MeetingRecipient, Room, RoomMember, User
 from app.security import ADMIN_TOKEN_TTL, create_token, require_admin, verify_password
-from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version
+from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version, scan_url
 from app.storage import storage
 
 router = APIRouter(prefix="/admin/api")
@@ -64,9 +64,20 @@ async def login(body: LoginRequest, session: AsyncSession = Depends(get_session)
 
 
 @protected.get("/dashboard")
-async def dashboard(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
+async def dashboard(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     online = Device.last_seen_at >= func.now() - ONLINE_WINDOW
-    today = _beijing_midnight(datetime.now(BEIJING).date())
+    today_date = datetime.now(BEIJING).date()
+    today = _beijing_midnight(today_date)
+    days = [today_date - timedelta(days=offset) for offset in range(13, -1, -1)]
+    meeting_day = func.date(func.timezone(BEIJING.key, Meeting.started_at))
+    daily_rows = await session.execute(
+        select(meeting_day, func.count()).where(Meeting.started_at >= _beijing_midnight(days[0])).group_by(meeting_day)
+    )
+    daily_counts = dict(daily_rows.all())
+    status_rows = await session.execute(select(Meeting.status, func.count()).group_by(Meeting.status))
+    firmware_rows = await session.execute(
+        select(Device.firmware_version, func.count()).group_by(Device.firmware_version)
+    )
     return {
         "device_total": await session.scalar(select(func.count()).select_from(Device)),
         "device_online": await session.scalar(select(func.count()).where(online)),
@@ -75,6 +86,9 @@ async def dashboard(session: AsyncSession = Depends(get_session)) -> dict[str, i
         ),
         "meeting_today": await session.scalar(select(func.count()).where(Meeting.started_at >= today)),
         "meeting_failed": await session.scalar(select(func.count()).where(Meeting.status == "failed")),
+        "daily_meetings": [{"date": day.isoformat(), "count": daily_counts.get(day, 0)} for day in days],
+        "status_counts": [{"status": status, "count": count} for status, count in status_rows.all()],
+        "firmware_counts": [{"version": version, "count": count} for version, count in firmware_rows.all()],
     }
 
 
@@ -275,6 +289,7 @@ async def list_meetings(
                 "wav_size": m.wav_size,
                 "status": m.status,
                 "error_message": m.error_message,
+                "scan_url": scan_url(m.scan_code),
                 "audio_url": media_path(m.audio_key, "audio/mpeg")
                 if m.audio_key
                 else media_path(m.wav_key, "audio/ogg")

@@ -8,6 +8,9 @@ export type Dashboard = {
   device_recording: number;
   meeting_today: number;
   meeting_failed: number;
+  daily_meetings: { date: string; count: number }[];
+  status_counts: { status: string; count: number }[];
+  firmware_counts: { version: string; count: number }[];
 };
 
 export type Device = {
@@ -55,6 +58,7 @@ export type Meeting = {
   wav_size: number | null;
   status: string;
   error_message: string | null;
+  scan_url: string;
   audio_url: string | null;
 };
 
