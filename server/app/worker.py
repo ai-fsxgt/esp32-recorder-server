@@ -186,13 +186,7 @@ async def cleanup_loop() -> None:
             await asyncio.sleep(CLEANUP_SLEEP_SEC)
 
 
-async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    await storage.ensure_bucket()
+async def run_worker() -> None:
     transcriber = PocoTranscriber()
     loops = [process_loop(transcriber) for _ in range(settings.transcode_concurrency)]
     await asyncio.gather(*loops, poll_loop(transcriber), cleanup_loop())
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

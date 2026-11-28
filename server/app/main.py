@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from app.db import SessionLocal
 from app.models import AdminUser
 from app.security import hash_password
 from app.storage import storage
+from app.worker import run_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -49,7 +51,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             .on_conflict_do_nothing(index_elements=["username"])
         )
         await session.commit()
+    worker = asyncio.create_task(run_worker()) if settings.task_pull_enabled else None
     yield
+    if worker:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 app = FastAPI(title="Recorder Server", lifespan=lifespan)

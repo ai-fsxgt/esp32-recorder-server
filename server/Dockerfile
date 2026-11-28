@@ -12,3 +12,5 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY . .
+
+CMD ["sh", "start.sh"]
