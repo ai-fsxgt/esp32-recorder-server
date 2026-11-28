@@ -30,8 +30,17 @@ export type Device = {
 export type Room = {
   id: number;
   name: string;
-  url: string;
+  auto_push: boolean;
   device_count: number;
+  member_count: number;
+  created_at: string;
+};
+
+export type RoomMember = {
+  user_id: number;
+  name: string;
+  job_number: string;
+  source: "scan" | "admin";
   created_at: string;
 };
 
@@ -43,11 +52,10 @@ export type Meeting = {
   file_name: string;
   started_at: string;
   duration_sec: number;
-  wav_size: number;
+  wav_size: number | null;
   status: string;
-  view_url: string | null;
   error_message: string | null;
-  audio_url: string;
+  audio_url: string | null;
 };
 
 export type LogReport = {
@@ -74,6 +82,18 @@ export const getDevices = (params: object) =>
 
 export const getRooms = (params: object) =>
   http.get<Page<Room>>("/rooms", { params });
+
+export const updateRoom = (id: number, data: { auto_push: boolean }) =>
+  http.request("patch", `/rooms/${id}`, { data });
+
+export const getRoomMembers = (roomId: number, params: object) =>
+  http.get<Page<RoomMember>>(`/rooms/${roomId}/members`, { params });
+
+export const addRoomMember = (roomId: number, jobNumber: string) =>
+  http.post(`/rooms/${roomId}/members`, { data: { job_number: jobNumber } });
+
+export const removeRoomMember = (roomId: number, userId: number) =>
+  http.request("delete", `/rooms/${roomId}/members/${userId}`);
 
 export const getMeetings = (params: object) =>
   http.get<Page<Meeting>>("/meetings", { params });

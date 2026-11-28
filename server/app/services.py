@@ -1,6 +1,6 @@
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -18,8 +18,22 @@ ONLINE_WINDOW = timedelta(seconds=180)
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
 
 
-def room_url(room: Room) -> str:
-    return f"{settings.public_base_url}/rooms/{room.code}"
+def scan_url(scan_code: str) -> str:
+    return f"{settings.public_base_url}/m/{scan_code}"
+
+
+def unsubscribe_url(room: Room) -> str:
+    return f"{settings.public_base_url}/rooms/{room.code}/unsubscribe"
+
+
+def format_started_at(started_at: datetime) -> str:
+    local = started_at.astimezone(BEIJING)
+    return f"{local.month}月{local.day}日 {local:%H:%M}"
+
+
+def format_duration(sec: int) -> str:
+    h, m = sec // 3600, sec % 3600 // 60
+    return f"{h}小时{m}分钟" if h else f"{m}分钟" if m else f"{sec}秒"
 
 
 async def get_or_create_room(session: AsyncSession, name: str) -> Room:

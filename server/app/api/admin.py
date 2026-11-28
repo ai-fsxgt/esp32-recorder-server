@@ -2,16 +2,18 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel
-from sqlalchemy import Select, func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import Select, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import dingtalk
 from app.api.media import media_path
 from app.db import get_session
-from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, Room
+from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, MeetingRecipient, Room, RoomMember, User
 from app.security import ADMIN_TOKEN_TTL, create_token, require_admin, verify_password
-from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version, room_url
+from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version
 from app.storage import storage
 
 router = APIRouter(prefix="/admin/api")
@@ -124,17 +126,115 @@ async def list_rooms(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     device_count = select(func.count()).where(Device.room_id == Room.id).scalar_subquery()
-    stmt = select(Room, device_count).order_by(Room.name)
+    member_count = select(func.count()).where(RoomMember.room_id == Room.id).scalar_subquery()
+    stmt = select(Room, device_count, member_count).order_by(Room.name)
     if keyword:
         stmt = stmt.where(Room.name.ilike(f"%{keyword}%"))
     rows, total = await _paginate(session, stmt, pagination)
     return {
         "items": [
-            {"id": r.id, "name": r.name, "url": room_url(r), "device_count": count, "created_at": r.created_at}
-            for r, count in rows
+            {
+                "id": r.id,
+                "name": r.name,
+                "auto_push": r.auto_push,
+                "device_count": devices,
+                "member_count": members,
+                "created_at": r.created_at,
+            }
+            for r, devices, members in rows
         ],
         "total": total,
     }
+
+
+async def _get_room(session: AsyncSession, room_id: int) -> Room:
+    room = await session.get(Room, room_id)
+    if room is None:
+        raise HTTPException(404, "会议室不存在")
+    return room
+
+
+class RoomUpdate(BaseModel):
+    auto_push: bool
+
+
+@protected.patch("/rooms/{room_id}")
+async def update_room(room_id: int, body: RoomUpdate, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
+    room = await _get_room(session, room_id)
+    room.auto_push = body.auto_push
+    await session.commit()
+    return {"ok": True}
+
+
+@protected.get("/rooms/{room_id}/members")
+async def list_room_members(
+    room_id: int, pagination: Pagination = Depends(_pagination), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    stmt = (
+        select(RoomMember, User)
+        .join(User, User.id == RoomMember.user_id)
+        .where(RoomMember.room_id == room_id)
+        .order_by(RoomMember.created_at.desc())
+    )
+    rows, total = await _paginate(session, stmt, pagination)
+    return {
+        "items": [
+            {
+                "user_id": user.id,
+                "name": user.name,
+                "job_number": user.job_number,
+                "source": member.source,
+                "created_at": member.created_at,
+            }
+            for member, user in rows
+        ],
+        "total": total,
+    }
+
+
+class MemberCreate(BaseModel):
+    job_number: str = Field(min_length=1, max_length=64)
+
+
+@protected.post("/rooms/{room_id}/members")
+async def add_room_member(
+    room_id: int, body: MemberCreate, session: AsyncSession = Depends(get_session)
+) -> dict[str, bool]:
+    """People who signed in before are found by employee number; others only when their userid is it."""
+    await _get_room(session, room_id)
+    job_number = body.job_number.strip()
+    user_id = await session.scalar(select(User.id).where(User.job_number == job_number))
+    if user_id is None:
+        try:
+            member = await dingtalk.find_member(job_number)
+        except dingtalk.DingtalkError as e:
+            raise HTTPException(502, str(e)) from e
+        if member is None or member.job_number != job_number:
+            raise HTTPException(404, f"没有找到工号 {job_number}，请让对方先扫一次会议二维码再添加")
+        user_id = await session.scalar(
+            pg_insert(User)
+            .values(dingtalk_userid=member.userid, name=member.name, job_number=member.job_number)
+            .on_conflict_do_update(
+                index_elements=[User.dingtalk_userid], set_={"name": member.name, "job_number": member.job_number}
+            )
+            .returning(User.id)
+        )
+    await session.execute(
+        pg_insert(RoomMember)
+        .values(room_id=room_id, user_id=user_id, source="admin")
+        .on_conflict_do_nothing(index_elements=["room_id", "user_id"])
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@protected.delete("/rooms/{room_id}/members/{user_id}")
+async def remove_room_member(
+    room_id: int, user_id: int, session: AsyncSession = Depends(get_session)
+) -> dict[str, bool]:
+    await session.execute(delete(RoomMember).where(RoomMember.room_id == room_id, RoomMember.user_id == user_id))
+    await session.commit()
+    return {"ok": True}
 
 
 @protected.get("/meetings")
@@ -171,11 +271,12 @@ async def list_meetings(
                 "duration_sec": m.duration_sec,
                 "wav_size": m.wav_size,
                 "status": m.status,
-                "view_url": m.view_url,
                 "error_message": m.error_message,
                 "audio_url": media_path(m.audio_key, "audio/mpeg")
                 if m.audio_key
-                else media_path(m.wav_key, "audio/wav"),
+                else media_path(m.wav_key, "audio/wav")
+                if m.wav_key
+                else None,
             }
             for m, room_name in rows
         ],
@@ -198,6 +299,10 @@ async def retry_meeting(meeting_id: int, session: AsyncSession = Depends(get_ses
     meeting.transcriber = None
     meeting.transcriber_ref = None
     meeting.view_url = None
+    # Recipients told about the failure hear again once the retry finishes.
+    await session.execute(
+        update(MeetingRecipient).where(MeetingRecipient.meeting_id == meeting_id).values(notified_at=None)
+    )
     await session.commit()
     return {"ok": True}
 

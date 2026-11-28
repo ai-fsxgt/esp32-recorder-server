@@ -1,3 +1,5 @@
+import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
@@ -9,20 +11,34 @@ from app.config import settings
 _AUTHORIZE_URL = "https://login.dingtalk.com/oauth2/auth"
 _API_BASE = "https://api.dingtalk.com"
 _OAPI_BASE = "https://oapi.dingtalk.com"
-# getbyunionid answers this code for people outside the organization.
+# Answered for userids or unionids that are not members of the organization.
 _NOT_MEMBER_ERRCODE = 60121
 _INTERNAL_CONTACT_TYPE = 0
+_EMPLOYEE_USERID = re.compile(r"\d{4,8}")
+
+_app_token: str | None = None
+_app_token_refresh_at = 0.0
 
 
 class DingtalkError(Exception):
-    pass
+    def __init__(self, message: str, errcode: int | None = None) -> None:
+        super().__init__(message)
+        self.errcode = errcode
 
 
 @dataclass
 class DingtalkUser:
     userid: str
     name: str
+    # Employee number, see employee_number().
     job_number: str | None
+
+
+def employee_number(userid: str, job_number: str | None) -> str | None:
+    """job_number wins; a numeric userid only stands in when it is empty, so a mismatch never picks someone else."""
+    if job_number:
+        return job_number
+    return userid if _EMPLOYEE_USERID.fullmatch(userid) else None
 
 
 def authorize_url(redirect_uri: str, state: str) -> str:
@@ -44,10 +60,39 @@ async def _oapi(client: httpx.AsyncClient, method: str, path: str, **kwargs: Any
     response.raise_for_status()
     data = response.json()
     if data.get("errcode") == _NOT_MEMBER_ERRCODE:
-        raise DingtalkError("当前钉钉账号不是本企业成员")
+        raise DingtalkError("当前钉钉账号不是本企业成员", _NOT_MEMBER_ERRCODE)
     if data.get("errcode") != 0:
-        raise DingtalkError(f"钉钉接口返回错误：{data.get('errmsg')}")
+        raise DingtalkError(f"钉钉接口返回错误：{data.get('errmsg')}", data.get("errcode"))
     return data
+
+
+async def _get_app_token(client: httpx.AsyncClient) -> str:
+    global _app_token, _app_token_refresh_at
+    if _app_token is None or time.monotonic() >= _app_token_refresh_at:
+        data = await _oapi(
+            client,
+            "GET",
+            "/gettoken",
+            params={"appkey": settings.dingtalk_client_id, "appsecret": settings.dingtalk_client_secret},
+        )
+        _app_token = data["access_token"]
+        _app_token_refresh_at = time.monotonic() + data["expires_in"] * 0.8
+    return _app_token
+
+
+async def _get_member(client: httpx.AsyncClient, userid: str) -> DingtalkUser:
+    detail = (
+        await _oapi(
+            client,
+            "POST",
+            "/topapi/v2/user/get",
+            params={"access_token": await _get_app_token(client)},
+            json={"userid": userid},
+        )
+    )["result"]
+    return DingtalkUser(
+        userid=userid, name=detail["name"], job_number=employee_number(userid, detail.get("job_number"))
+    )
 
 
 async def fetch_user(auth_code: str) -> DingtalkUser:
@@ -74,28 +119,37 @@ async def fetch_user(auth_code: str) -> DingtalkUser:
         response.raise_for_status()
         union_id = response.json()["unionId"]
 
-        app_token = (
-            await _oapi(
-                client,
-                "GET",
-                "/gettoken",
-                params={"appkey": settings.dingtalk_client_id, "appsecret": settings.dingtalk_client_secret},
-            )
-        )["access_token"]
         member = (
             await _oapi(
-                client, "POST", "/topapi/user/getbyunionid", params={"access_token": app_token}, json={"unionid": union_id}
+                client,
+                "POST",
+                "/topapi/user/getbyunionid",
+                params={"access_token": await _get_app_token(client)},
+                json={"unionid": union_id},
             )
         )["result"]
         if member.get("contact_type") != _INTERNAL_CONTACT_TYPE:
             raise DingtalkError("当前钉钉账号不是本企业成员")
-        detail = (
-            await _oapi(
-                client,
-                "POST",
-                "/topapi/v2/user/get",
-                params={"access_token": app_token},
-                json={"userid": member["userid"]},
-            )
-        )["result"]
-    return DingtalkUser(userid=member["userid"], name=detail["name"], job_number=detail.get("job_number") or None)
+        return await _get_member(client, member["userid"])
+
+
+async def find_member(userid: str) -> DingtalkUser | None:
+    async with httpx.AsyncClient(timeout=10) as client:
+        try:
+            return await _get_member(client, userid)
+        except DingtalkError as e:
+            if e.errcode == _NOT_MEMBER_ERRCODE:
+                return None
+            raise
+
+
+async def send_work_notification(userids: list[str], msg: dict[str, Any]) -> None:
+    """Send one message to at most 100 members in the app's work notification conversation."""
+    async with httpx.AsyncClient(timeout=10) as client:
+        await _oapi(
+            client,
+            "POST",
+            "/topapi/message/corpconversation/asyncsend_v2",
+            params={"access_token": await _get_app_token(client)},
+            json={"agent_id": settings.dingtalk_agent_id, "userid_list": ",".join(userids), "msg": msg},
+        )

@@ -6,9 +6,11 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.transcriber.base import SubmitResult, TranscriptionStatus, Transcriber
+from app.transcriber.base import GrantResult, TranscriptionStatus, Transcriber
 
 _CONTENT_TYPE = "audio/mpeg"
+# Most people Poco grants in one request.
+_GRANT_BATCH = 100
 # Poco AI note status -> our status.
 _STATUS_MAP = {
     "uploading": "queued",
@@ -22,7 +24,7 @@ _STATUS_MAP = {
 
 
 class PocoTranscriber(Transcriber):
-    """Poco AI notes, owned by a dedicated Poco account and opened through a public share link."""
+    """Poco AI notes, owned by a dedicated Poco account and shared with recipients by employee number."""
 
     name = "poco"
 
@@ -51,7 +53,7 @@ class PocoTranscriber(Transcriber):
         response.raise_for_status()
         return response.json()["data"]
 
-    async def submit(self, audio_path: Path, file_name: str) -> SubmitResult:
+    async def submit(self, audio_path: Path, file_name: str) -> str:
         content = await asyncio.to_thread(audio_path.read_bytes)
         note = await self._call(
             "POST", "/api/v1/ai-notes", {"file_name": file_name, "file_size": len(content), "content_type": _CONTENT_TYPE}
@@ -60,14 +62,7 @@ class PocoTranscriber(Transcriber):
         upload = await self._client.put(note["upload_url"], content=content, headers={"Content-Type": _CONTENT_TYPE})
         upload.raise_for_status()
         await self._call("POST", f"/api/v1/ai-notes/{note['note_id']}/complete-upload", {})
-        share = await self._call(
-            "POST",
-            "/api/v1/shares",
-            {"share_type": "ai_note", "resource_ref": {"note_id": note["note_id"]}, "access_scope": "public"},
-        )
-        return SubmitResult(
-            ref=str(note["note_id"]), view_url=f"{settings.poco_web_url}/zh/share/s/{share['share_code']}"
-        )
+        return str(note["note_id"])
 
     async def get_status(self, ref: str) -> TranscriptionStatus:
         try:
@@ -78,3 +73,15 @@ class PocoTranscriber(Transcriber):
             raise
         status = _STATUS_MAP[note["status"]]
         return TranscriptionStatus(status, note.get("error_message") if status == "failed" else None)
+
+    async def grant(self, ref: str, people: list[tuple[str, str]]) -> GrantResult:
+        skipped: dict[str, str] = {}
+        for start in range(0, len(people), _GRANT_BATCH):
+            batch = people[start : start + _GRANT_BATCH]
+            data = await self._call(
+                "POST",
+                f"/api/v1/ai-notes/{ref}/share-grants",
+                {"users": [{"employee_no": number, "name": name} for number, name in batch]},
+            )
+            skipped.update({item["employee_no"]: item["reason"] for item in data["skipped"]})
+        return GrantResult(view_url=f"{settings.poco_web_url}/zh/share/s/{data['share_code']}", skipped=skipped)

@@ -1,6 +1,19 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+    true,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -15,6 +28,8 @@ class Room(Base):
     # Random code used in the public room page URL so rooms cannot be enumerated.
     code: Mapped[str] = mapped_column(String(16), unique=True)
     name: Mapped[str] = mapped_column(String(100), unique=True)
+    # When on, people who scan any meeting here join the room members, who receive every later meeting.
+    auto_push: Mapped[bool] = mapped_column(Boolean, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -50,9 +65,12 @@ class Meeting(Base):
     device_id: Mapped[str] = mapped_column(String(32), index=True)
     firmware_version: Mapped[str] = mapped_column(String(32))
     file_name: Mapped[str] = mapped_column(String(64))
+    # Random code in the meeting's QR code URL, so meetings cannot be enumerated.
+    scan_code: Mapped[str] = mapped_column(String(16), unique=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     duration_sec: Mapped[int] = mapped_column(Integer)
-    wav_size: Mapped[int] = mapped_column(BigInteger)
+    # Empty while the meeting is announced but its recording has not arrived.
+    wav_size: Mapped[int | None] = mapped_column(BigInteger)
     # Cleared when the original WAV is deleted after the retention period.
     wav_key: Mapped[str | None] = mapped_column(String(255))
     audio_key: Mapped[str | None] = mapped_column(String(255))
@@ -109,9 +127,44 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     dingtalk_userid: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(64))
+    # Employee number shared with Poco; kept as text because it may start with zeros.
     job_number: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Empty for people an admin added who have never signed in.
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RoomMember(Base):
+    __tablename__ = "room_members"
+    __table_args__ = (UniqueConstraint("room_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    # scan or admin.
+    source: Mapped[str] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MeetingRecipient(Base):
+    __tablename__ = "meeting_recipients"
+    __table_args__ = (
+        UniqueConstraint("meeting_id", "user_id"),
+        Index(
+            "ix_meeting_recipients_pending",
+            "meeting_id",
+            postgresql_where=text("notified_at IS NULL AND grant_error IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why the transcriber refused access; such recipients get no notification.
+    grant_error: Mapped[str | None] = mapped_column(String(32))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AdminUser(Base):
