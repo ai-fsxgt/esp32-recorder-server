@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     dingtalk_client_id: str
     dingtalk_client_secret: str
     dingtalk_corp_id: str
+    # AgentId of the same internal app, used to send work notifications.
+    dingtalk_agent_id: int
 
 
 settings = Settings()
