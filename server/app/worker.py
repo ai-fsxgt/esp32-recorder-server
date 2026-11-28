@@ -66,7 +66,8 @@ async def _claim_meeting() -> Meeting | None:
 
 async def _transcode(recording: Path, mp3: Path) -> None:
     process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(recording), "-ac", "1", "-b:a", "32k", str(mp3),
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(recording),
+        "-ac", "1", "-ar", "16000", "-b:a", "64k", str(mp3),
         stderr=asyncio.subprocess.PIPE,
     )
     _, stderr = await process.communicate()

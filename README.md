@@ -111,4 +111,4 @@ git push origin v1.0.0
 - 每个 `api` 进程同时最多接收 `MAX_CONCURRENT_UPLOADS` 个录音上传，超出的直接返回 503（在读取请求体之前），设备显示上传失败，由用户在会议历史中重新上传。
 - 同时转码的会议数 = `API_WORKERS` × `TRANSCODE_CONCURRENCY`（多实例时再乘实例数）。
 - 转写速度取决于 Poco 的转写并发，会议多时在 Poco 侧扩容。
-- 原始录音（Ogg Opus，约 15 MB/小时）保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 14 MB/小时）。
+- 原始录音（Ogg Opus，约 15 MB/小时）保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 29 MB/小时）。
