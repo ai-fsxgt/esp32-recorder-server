@@ -64,9 +64,9 @@ async def _claim_meeting() -> Meeting | None:
         return meeting
 
 
-async def _transcode(wav: Path, mp3: Path) -> None:
+async def _transcode(recording: Path, mp3: Path) -> None:
     process = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(wav), "-ac", "1", "-b:a", "32k", str(mp3),
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(recording), "-ac", "1", "-b:a", "32k", str(mp3),
         stderr=asyncio.subprocess.PIPE,
     )
     _, stderr = await process.communicate()
@@ -82,9 +82,9 @@ async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         mp3 = Path(tmp) / "audio.mp3"
         if meeting.audio_key is None:
-            wav = Path(tmp) / "audio.wav"
-            await storage.download(meeting.wav_key, wav)
-            await _transcode(wav, mp3)
+            recording = Path(tmp) / "audio.ogg"
+            await storage.download(meeting.wav_key, recording)
+            await _transcode(recording, mp3)
             audio_key = f"recordings/{meeting.device_id}/{Path(meeting.file_name).stem}.mp3"
             await storage.put_file(audio_key, mp3, "audio/mpeg")
             # Saved right away so a retry skips transcoding.
@@ -301,7 +301,7 @@ async def notify_loop(transcriber: Transcriber) -> None:
 
 
 async def cleanup_loop() -> None:
-    """Delete original WAV files after the retention period; the mp3 copy is kept."""
+    """Delete original recordings after the retention period; the mp3 copy is kept."""
     while True:
         async with SessionLocal() as session:
             meetings = (
@@ -321,7 +321,7 @@ async def cleanup_loop() -> None:
                 meeting.wav_key = None
             await session.commit()
         if meetings:
-            logger.info("Deleted %s expired WAV files", len(meetings))
+            logger.info("Deleted %s expired recordings", len(meetings))
         if len(meetings) < CLEANUP_BATCH:
             await asyncio.sleep(CLEANUP_SLEEP_SEC)
 

@@ -2,7 +2,7 @@ import re
 import secrets
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, BinaryIO
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -18,10 +18,9 @@ from app.storage import storage
 
 router = APIRouter()
 
-_RECORDING_NAME = re.compile(r"^REC_(\d{8}_\d{6})\.wav$")
-# Recordings are 16 kHz, 16-bit mono PCM after a 44-byte WAV header.
-_WAV_HEADER_SIZE = 44
-_WAV_BYTES_PER_SEC = 32000
+_RECORDING_NAME = re.compile(r"^REC_(\d{8}_\d{6})\.ogg$")
+# An Ogg page is at most 65307 bytes, so the last page lies within this many bytes of the end.
+_OGG_MAX_PAGE_SIZE = 65536
 
 DeviceId = Annotated[str, Form(min_length=1, max_length=32)]
 RoomName = Annotated[str, Form(max_length=100)]
@@ -71,6 +70,17 @@ def _started_at(file_name: str) -> datetime:
     return datetime.strptime(match[1], "%Y%m%d_%H%M%S").replace(tzinfo=BEIJING)
 
 
+def _ogg_duration_sec(data: BinaryIO, size: int) -> int:
+    """Opus counts samples at 48 kHz, and the last page's granule position is the total."""
+    data.seek(max(size - _OGG_MAX_PAGE_SIZE, 0))
+    tail = data.read()
+    data.seek(0)
+    page = tail.rfind(b"OggS")
+    if page < 0:
+        raise HTTPException(400, "录音文件格式错误")
+    return int.from_bytes(tail[page + 6 : page + 14], "little") // 48000
+
+
 @router.post("/api/recordings/announce")
 async def announce_recording(body: Announcement, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     """Called when a meeting ends, before its upload, to get the meeting's QR code URL."""
@@ -115,12 +125,13 @@ async def upload_recording(
     received = status not in (None, "announced")
     key = f"recordings/{device_id}/{file.filename}"
     if not received:
-        await storage.put_stream(key, file.file, file.size, "audio/wav")
+        duration_sec = _ogg_duration_sec(file.file, file.size)
+        await storage.put_stream(key, file.file, file.size, "audio/ogg")
 
     room = await _register_device(session, device_id, room_name, firmware_version, {})
     if not received:
         recording = {
-            "duration_sec": max(file.size - _WAV_HEADER_SIZE, 0) // _WAV_BYTES_PER_SEC,
+            "duration_sec": duration_sec,
             "wav_size": file.size,
             "wav_key": key,
             "status": "uploaded",

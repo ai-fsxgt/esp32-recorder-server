@@ -9,7 +9,7 @@
 | 服务 | 作用 |
 |---|---|
 | `web` | Nginx：管理后台静态页面（`/admin/`），其余请求转发给 `api` |
-| `api` | FastAPI：设备接口、扫码页、钉钉登录、管理后台接口；同时在后台处理会议（WAV 转 mp3 → 提交转写 → 查询进度 → 授权并推送钉钉通知），定期删除过期的原始 WAV |
+| `api` | FastAPI：设备接口、扫码页、钉钉登录、管理后台接口；同时在后台处理会议（Ogg Opus 录音转 mp3 → 提交转写 → 查询进度 → 授权并推送钉钉通知），定期删除过期的原始录音 |
 | `postgres` | 数据库 |
 | `s3` | RustFS 对象存储（S3 协议），存放录音、日志、固件 |
 
@@ -20,7 +20,7 @@
 ### 会议处理流程
 
 ```
-会议结束登记 ──▶ announced ──▶ 设备上传 WAV ──▶ uploaded ──▶ processing（转码、提交）──▶ queued ──▶ transcribing ──▶ summarizing ──▶ completed
+会议结束登记 ──▶ announced ──▶ 设备上传 Ogg ──▶ uploaded ──▶ processing（转码、提交）──▶ queued ──▶ transcribing ──▶ summarizing ──▶ completed
                                                                 │ 失败：2、4、8、16 分钟后重试，共 5 次
                                                                 ▼
                                                               failed（管理后台可手动重试）
@@ -111,4 +111,4 @@ git push origin v1.0.0
 - 每个 `api` 进程同时最多接收 `MAX_CONCURRENT_UPLOADS` 个录音上传，超出的直接返回 503（在读取请求体之前），设备显示上传失败，由用户在会议历史中重新上传。
 - 同时转码的会议数 = `API_WORKERS` × `TRANSCODE_CONCURRENCY`（多实例时再乘实例数）。
 - 转写速度取决于 Poco 的转写并发，会议多时在 Poco 侧扩容。
-- 原始 WAV 保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 14 MB/小时）。
+- 原始录音（Ogg Opus，约 15 MB/小时）保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 14 MB/小时）。

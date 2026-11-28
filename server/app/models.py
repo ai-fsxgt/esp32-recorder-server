@@ -71,7 +71,7 @@ class Meeting(Base):
     duration_sec: Mapped[int] = mapped_column(Integer)
     # Empty while the meeting is announced but its recording has not arrived.
     wav_size: Mapped[int | None] = mapped_column(BigInteger)
-    # Cleared when the original WAV is deleted after the retention period.
+    # Cleared when the original recording is deleted after the retention period.
     wav_key: Mapped[str | None] = mapped_column(String(255))
     audio_key: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(16))

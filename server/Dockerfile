@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-# ffmpeg converts the device WAV to mp3 before it is sent for transcription.
+# ffmpeg converts the device recording to mp3 before it is sent for transcription.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv

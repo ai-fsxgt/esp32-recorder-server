@@ -277,7 +277,7 @@ async def list_meetings(
                 "error_message": m.error_message,
                 "audio_url": media_path(m.audio_key, "audio/mpeg")
                 if m.audio_key
-                else media_path(m.wav_key, "audio/wav")
+                else media_path(m.wav_key, "audio/ogg")
                 if m.wav_key
                 else None,
             }
