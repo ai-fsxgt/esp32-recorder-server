@@ -1,4 +1,6 @@
 import logging
+import math
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -7,7 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,10 +25,14 @@ router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent.parent / "templates")
 
 _STATE_TTL = timedelta(minutes=10)
+_RECENT_LIMIT = 3
+_PAGE_SIZE = 20
 
 
 def _message_page(request: Request, message: str, status_code: int) -> Response:
-    return templates.TemplateResponse(request, "message.html", {"message": message}, status_code=status_code)
+    return templates.TemplateResponse(
+        request, "message.html", {"message": message, "error": status_code >= 400}, status_code=status_code
+    )
 
 
 def _login_redirect(path: str) -> RedirectResponse:
@@ -40,12 +46,59 @@ async def _is_member(session: AsyncSession, room: Room, user_id: int) -> bool:
     return await session.scalar(select(exists().where(RoomMember.room_id == room.id, RoomMember.user_id == user_id)))
 
 
+@router.get("/m/history")
+async def meeting_history(
+    request: Request, page: int = Query(1, ge=1), session: AsyncSession = Depends(get_session)
+) -> Response:
+    user_id = session_user_id(request)
+    if user_id is None:
+        return _login_redirect("/m/history")
+    total = await session.scalar(select(func.count()).where(MeetingRecipient.user_id == user_id))
+    return templates.TemplateResponse(
+        request,
+        "history.html",
+        {
+            "meetings": await _list_meetings(session, user_id, _PAGE_SIZE, offset=(page - 1) * _PAGE_SIZE),
+            "total": total,
+            "page": page,
+            "pages": max(1, math.ceil(total / _PAGE_SIZE)),
+        },
+    )
+
+
+async def _list_meetings(
+    session: AsyncSession, user_id: int, limit: int, offset: int = 0, exclude_id: int | None = None
+) -> list[dict[str, str]]:
+    """Meetings the user receives minutes of, newest first."""
+    query = (
+        select(Meeting, Room.name)
+        .join(MeetingRecipient, MeetingRecipient.meeting_id == Meeting.id)
+        .join(Room, Room.id == Meeting.room_id)
+        .where(MeetingRecipient.user_id == user_id)
+    )
+    if exclude_id is not None:
+        query = query.where(Meeting.id != exclude_id)
+    rows = await session.execute(
+        query.order_by(Meeting.started_at.desc(), Meeting.id.desc()).limit(limit).offset(offset)
+    )
+    return [
+        {
+            "code": meeting.scan_code,
+            "room": room_name,
+            "started_at": format_started_at(meeting.started_at),
+            "duration": format_duration(meeting.duration_sec),
+            "status": meeting.status,
+        }
+        for meeting, room_name in rows
+    ]
+
+
 @router.get("/m/{code}")
 async def scan_page(code: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
     """Landing page of a meeting's QR code: signs the visitor up for the meeting's minutes."""
     meeting = await session.scalar(select(Meeting).where(Meeting.scan_code == code))
     if meeting is None:
-        return _message_page(request, "二维码无效", 404)
+        return _message_page(request, "二维码无效，请扫描录音机屏幕上显示的会议二维码", 404)
     user_id = session_user_id(request)
     if user_id is None:
         return _login_redirect(f"/m/{code}")
@@ -71,14 +124,39 @@ async def scan_page(code: str, request: Request, session: AsyncSession = Depends
             .on_conflict_do_nothing(index_elements=["room_id", "user_id"])
         )
     await session.commit()
+    return await _meeting_page(request, session, meeting, user.id)
+
+
+@router.get("/m/{code}/detail")
+async def meeting_detail(code: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
+    """Read-only view of one of the visitor's meetings; unlike scanning it never changes room membership."""
+    user_id = session_user_id(request)
+    if user_id is None:
+        return _login_redirect(f"/m/{code}/detail")
+    meeting = await session.scalar(
+        select(Meeting)
+        .join(MeetingRecipient, MeetingRecipient.meeting_id == Meeting.id)
+        .where(Meeting.scan_code == code, MeetingRecipient.user_id == user_id)
+    )
+    if meeting is None:
+        return _message_page(request, "没有找到这场会议，或你不是这场会议的纪要接收人", 404)
+    return await _meeting_page(request, session, meeting, user_id)
+
+
+async def _meeting_page(request: Request, session: AsyncSession, meeting: Meeting, user_id: int) -> Response:
+    # One extra row tells whether there are more meetings than the page shows.
+    recent = await _list_meetings(session, user_id, _RECENT_LIMIT + 1, exclude_id=meeting.id)
     return templates.TemplateResponse(
         request,
         "scan.html",
         {
-            "code": code,
-            "room": room,
+            "code": meeting.scan_code,
+            "room": await session.get(Room, meeting.room_id),
             "started_at": format_started_at(meeting.started_at),
             "duration": format_duration(meeting.duration_sec),
+            "debug": settings.debug,
+            "recent": recent[:_RECENT_LIMIT],
+            "more": len(recent) > _RECENT_LIMIT,
         },
     )
 
@@ -123,7 +201,7 @@ async def unsubscribe_page(code: str, request: Request, session: AsyncSession = 
         request,
         "message.html",
         {
-            "message": f"你在「{room.name}」的常驻名单中。",
+            "message": f"你在「{room.name}」的常驻名单中，这里以后的会议纪要都会自动发给你。",
             "action": f"/rooms/{code}/unsubscribe",
             "button": "不再推送",
         },
@@ -146,11 +224,16 @@ async def unsubscribe(code: str, request: Request, session: AsyncSession = Depen
 
 
 @router.get("/auth/dingtalk/login")
-async def dingtalk_login(next: str = "/") -> RedirectResponse:
+async def dingtalk_login(request: Request, next: str = "/") -> Response:
     # Only same-site paths, so the login cannot be used as an open redirect.
     if not next.startswith("/") or next.startswith("//"):
         next = "/"
     state = create_token("state", {"next": next}, _STATE_TTL)
+    # The DingTalk client signs members in silently through the JSAPI; OAuth always asks for consent.
+    if "DingTalk" in request.headers.get("user-agent", ""):
+        return templates.TemplateResponse(
+            request, "dingtalk_login.html", {"corp_id": settings.dingtalk_corp_id, "state": state}
+        )
     return RedirectResponse(dingtalk.authorize_url(f"{settings.public_base_url}/auth/dingtalk/callback", state))
 
 
@@ -161,11 +244,28 @@ async def dingtalk_callback(
     auth_code: str = Query(alias="authCode"),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    return await _sign_in(request, session, state, dingtalk.fetch_user, auth_code)
+
+
+@router.get("/auth/dingtalk/jsapi")
+async def dingtalk_jsapi_callback(
+    request: Request, state: str, code: str, session: AsyncSession = Depends(get_session)
+) -> Response:
+    return await _sign_in(request, session, state, dingtalk.fetch_user_by_auth_code, code)
+
+
+async def _sign_in(
+    request: Request,
+    session: AsyncSession,
+    state: str,
+    fetch_user: Callable[[str], Awaitable[dingtalk.DingtalkUser]],
+    code: str,
+) -> Response:
     payload = decode_token("state", state)
     if payload is None:
         return _message_page(request, "登录已过期，请重新扫码", 400)
     try:
-        member = await dingtalk.fetch_user(auth_code)
+        member = await fetch_user(code)
     except dingtalk.DingtalkError as e:
         return _message_page(request, str(e), 403)
     except httpx.HTTPError:
@@ -193,4 +293,13 @@ async def dingtalk_callback(
         samesite="lax",
         secure=settings.public_base_url.startswith("https://"),
     )
+    return response
+
+
+@router.post("/auth/logout")
+async def logout(request: Request) -> Response:
+    if not settings.debug:
+        raise HTTPException(404)
+    response = _message_page(request, "已退出登录，重新扫码即可再次登录", 200)
+    response.delete_cookie(SESSION_COOKIE)
     return response

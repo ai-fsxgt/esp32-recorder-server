@@ -159,7 +159,7 @@ class MeetingRecipient(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"))
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Why the transcriber refused access; such recipients get no notification.
     grant_error: Mapped[str | None] = mapped_column(String(32))
