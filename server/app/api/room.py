@@ -54,10 +54,15 @@ async def scan_page(code: str, request: Request, session: AsyncSession = Depends
         return _message_page(request, "你的钉钉账号没有配置工号，无法接收会议纪要，请联系管理员", 403)
 
     room = await session.get(Room, meeting.room_id)
+    # Scanning again retries a refused grant, e.g. once the person's Poco account is ready.
     await session.execute(
         pg_insert(MeetingRecipient)
         .values(meeting_id=meeting.id, user_id=user.id)
-        .on_conflict_do_nothing(index_elements=["meeting_id", "user_id"])
+        .on_conflict_do_update(
+            index_elements=["meeting_id", "user_id"],
+            set_={"grant_error": None},
+            where=MeetingRecipient.grant_error.is_not(None),
+        )
     )
     if room.auto_push:
         await session.execute(
