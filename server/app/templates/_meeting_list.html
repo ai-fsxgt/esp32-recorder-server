@@ -1,0 +1,30 @@
+{% from "_icons.html" import icon %}
+{# status -> (tone, icon, tag); completed is the normal outcome, so it carries no tag. #}
+{% set states = {
+  "completed": ("tone-success", "file-text", None),
+  "failed": ("tone-danger", "x-circle", "生成失败"),
+} %}
+
+{% macro meeting_list(meetings) %}
+<ul class="list">
+  {% for m in meetings %}
+  {% set tone, status_icon, tag = states.get(m.status, ("tone-primary", "audio", "处理中")) %}
+  <li>
+    <a class="list-item" href="/m/{{ m.code }}/detail">
+      <span class="list-icon {{ tone }}">{{ icon(status_icon) }}</span>
+      <span class="list-body">
+        <span class="list-title">
+          <span class="list-name">{{ m.room }}</span>
+          {% if tag %}<span class="tag {{ tone }}">{{ tag }}</span>{% endif %}
+        </span>
+        <span class="list-sub">
+          <span>{{ icon("calendar") }}{{ m.started_at }}</span>
+          <span>{{ icon("clock") }}{{ m.duration }}</span>
+        </span>
+      </span>
+      {{ icon("chevron-right", "list-arrow") }}
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}

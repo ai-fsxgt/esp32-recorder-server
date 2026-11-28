@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     task_pull_enabled: bool = True
     transcode_concurrency: int = 2
     wav_retention_days: int = 30
+    # Shows debug tools on phone pages, such as signing out; never enable in production.
+    debug: bool = False
 
     poco_base_url: str
     poco_web_url: str

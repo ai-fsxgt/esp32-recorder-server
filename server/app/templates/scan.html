@@ -1,118 +1,191 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>会议纪要</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; background: #f5f6f8; color: #222;
-           font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-           padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
-    .card { padding: 20px; border-radius: 14px; background: #fff; }
-    .card + .card { margin-top: 12px; }
-    .room { font-size: 20px; font-weight: 600; }
-    .meta { margin-top: 6px; font-size: 14px; color: #888; }
+{% extends "_base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_meeting_list.html" import meeting_list %}
 
-    .steps { display: flex; margin: 4px 0 24px; padding: 0; list-style: none; }
-    .steps li { position: relative; flex: 1; text-align: center; font-size: 12px; color: #aaa; }
-    .steps li::before { content: ""; display: block; width: 12px; height: 12px; margin: 0 auto 8px;
-                        border-radius: 50%; background: #dcdfe6; position: relative; z-index: 1; }
-    .steps li + li::after { content: ""; position: absolute; top: 5px; right: 50%; width: 100%; height: 2px;
-                            background: #dcdfe6; }
-    .steps li.done, .steps li.active { color: #1a73e8; }
-    .steps li.done::before, .steps li.done::after, .steps li.active::after { background: #1a73e8; }
-    .steps li.active::before { background: #fff; box-shadow: inset 0 0 0 3px #1a73e8; }
-    .card.failed .steps { display: none; }
+{% block style %}
+    .meeting h1 { font-size: 22px; font-weight: 600; line-height: 1.35; }
+    .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 13px; color: var(--text-3); }
+    .meta span { display: inline-flex; align-items: center; gap: 5px; }
 
-    .title { font-size: 18px; font-weight: 600; text-align: center; }
-    .card.completed .title { color: #188038; }
-    .card.failed .title, .card.error .title { color: #d93026; }
-    .desc { margin-top: 8px; font-size: 14px; line-height: 1.6; color: #666; text-align: center; }
-    .button { display: block; margin-top: 20px; padding: 13px; border-radius: 24px; background: #1a73e8;
-              color: #fff; font-size: 16px; text-align: center; text-decoration: none; }
+    .status { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding-top: 18px;
+              border-top: 1px solid var(--border); }
+    .status-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+                   font-size: 22px; color: var(--tone); background: var(--tone-soft);
+                   transition: color .3s, background .3s; }
+    .status-icon > span { display: grid; }
+    .status-icon.pop > span:not([hidden]) { animation: pop .45s var(--ease); }
+    .meeting.tone-primary .status-icon { animation: pulse 1.8s ease-out infinite; }
+    .status-text { flex: 1; min-width: 0; }
+    .status h2 { font-size: 17px; font-weight: 600; }
+    .status p { margin-top: 2px; font-size: 13px; color: var(--text-2); }
 
-    .tips { margin: 16px 4px 0; font-size: 13px; line-height: 1.7; color: #999; }
-    .tips p { margin: 0 0 6px; }
-    .tips a { color: #1a73e8; text-decoration: none; }
-  </style>
-</head>
-<body>
-  <section class="card">
-    <div class="room">{{ room.name }}</div>
-    <div class="meta">{{ started_at }} · {{ duration }}</div>
+    .steps { position: relative; display: flex; margin-top: 16px; padding: 14px 0 10px; border-radius: 12px;
+             background: var(--bg); text-align: center; }
+    .steps-track, .steps-fill { position: absolute; top: 23px; left: 12.5%; height: 2px; border-radius: 1px; }
+    .steps-track { right: 12.5%; background: var(--border); }
+    .steps-fill { width: 0; background: var(--primary); transition: width .6s var(--ease); }
+    .step { position: relative; flex: 1; font-size: 12px; color: var(--text-3); transition: color .3s; }
+    .step-dot { display: grid; place-items: center; width: 20px; height: 20px; margin: 0 auto 6px;
+                border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 2px var(--border);
+                font-size: 12px; color: transparent; transition: background .3s, box-shadow .3s, color .3s; }
+    .step.done, .step.active { color: var(--primary); }
+    .step.done .step-dot { background: var(--primary); box-shadow: none; color: #fff; }
+    .step.active .step-dot { box-shadow: inset 0 0 0 6px var(--primary); }
+
+    .meeting .btn { margin-top: 16px; animation: rise .4s var(--ease); }
+
+    .subscription { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 13px; color: var(--text-3); }
+    .subscription span { flex: 1; }
+    .subscription button { flex-shrink: 0; color: var(--primary); }
+
+    .recent { margin-top: 28px; }
+    .recent-head { display: flex; align-items: center; justify-content: space-between; margin: 0 20px;
+                   padding: 16px 0 14px; border-bottom: 1px solid var(--border); }
+    .recent-head h3 { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; }
+    .recent-head h3 .icon { font-size: 16px; color: var(--primary); }
+    .recent-head a { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--text-3); }
+    .recent .list { padding: 6px 0; }
+    .recent-more { display: flex; align-items: center; justify-content: center; gap: 2px; margin: 0 20px;
+                   padding: 14px 0; border-top: 1px solid var(--border); font-size: 14px; color: var(--primary);
+                   transition: opacity .15s; }
+    .recent-more:active { opacity: .6; }
+
+    .debug { display: flex; justify-content: center; margin-top: 12px; }
+    .debug button { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--danger); }
+{% endblock %}
+
+{% block content %}
+  <section id="meeting" class="card meeting tone-primary">
+    <h1>{{ room.name }}</h1>
+    <div class="meta">
+      <span>{{ icon("calendar") }}{{ started_at }}</span>
+      <span>{{ icon("clock") }}{{ duration }}</span>
+    </div>
+    <div class="status">
+      <div id="status-icon" class="status-icon">
+        <span data-icon="loader">{{ icon("loader", "spin") }}</span>
+        <span data-icon="upload" hidden>{{ icon("upload") }}</span>
+        <span data-icon="hourglass" hidden>{{ icon("hourglass") }}</span>
+        <span data-icon="audio" hidden>{{ icon("audio") }}</span>
+        <span data-icon="sparkles" hidden>{{ icon("sparkles") }}</span>
+        <span data-icon="check-circle" hidden>{{ icon("check-circle") }}</span>
+        <span data-icon="lock" hidden>{{ icon("lock") }}</span>
+        <span data-icon="x-circle" hidden>{{ icon("x-circle") }}</span>
+      </div>
+      <div class="status-text">
+        <h2 id="title">正在获取进度…</h2>
+        <p id="desc" hidden></p>
+      </div>
+    </div>
+    <div id="steps" class="steps" hidden>
+      <span class="steps-track"></span>
+      <span id="steps-fill" class="steps-fill"></span>
+      {% for label in ["上传", "转写", "生成纪要", "完成"] %}
+      <div class="step"><span class="step-dot">{{ icon("check") }}</span>{{ label }}</div>
+      {% endfor %}
+    </div>
+    <a id="view" class="btn btn-primary" hidden>{{ icon("book-open") }}查看会议纪要</a>
   </section>
 
-  <section id="state" class="card">
-    <ol class="steps">
-      <li>上传录音</li><li>转写</li><li>生成纪要</li><li>完成</li>
-    </ol>
-    <div id="title" class="title">加载中…</div>
-    <div id="desc" class="desc"></div>
-    <a id="view" class="button" hidden>查看纪要</a>
-  </section>
-
-  <div class="tips">
-    <p id="notice">纪要生成后会通过钉钉工作通知发给你，现在可以关闭本页面。</p>
-    <p id="member" hidden>
-      你已加入「{{ room.name }}」常驻名单，以后这里的会议都会自动推送给你。
-      <a href="/rooms/{{ room.code }}/unsubscribe">不再推送</a>
-    </p>
+  <div id="member" class="subscription" hidden>
+    {{ icon("bell") }}<span>以后这里的会议纪要会自动推送给你</span>
+    <button id="unsubscribe" type="button">不再推送</button>
+  </div>
+  <div id="left" class="subscription" hidden>
+    {{ icon("bell-off") }}<span>已退出常驻名单，以后不再自动推送</span>
   </div>
 
+  {% if recent %}
+  <section class="card flush recent">
+    <div class="recent-head">
+      <h3>{{ icon("history") }}最近会议</h3>
+      <a href="/m/history">全部{{ icon("chevron-right") }}</a>
+    </div>
+    {{ meeting_list(recent) }}
+    {% if more %}
+    <a class="recent-more" href="/m/history">查看更多{{ icon("chevron-right") }}</a>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if debug %}
+  <form class="debug" method="post" action="/auth/logout">
+    <button type="submit">{{ icon("log-out") }}退出登录（调试）</button>
+  </form>
+  {% endif %}
+{% endblock %}
+
+{% block script %}
   <script>
     const DATA_URL = "/m/{{ code }}/data";
-    // status -> [current step, title, description]
+    const ROOM_NAME = {{ room.name | tojson }};
+    const LAST_STEP = 3;
+    const WAIT_HINT = "完成后会通过钉钉工作通知发给你";
+    // status -> [current step, icon, title, description]
     const PROGRESS = {
-      announced: [0, "录音上传中", "设备正在上传录音。如果长时间没有变化，请在设备的历史会议中重新上传。"],
-      uploaded: [1, "准备转写", "录音已上传，即将开始转写。"],
-      processing: [1, "准备转写", "录音已上传，即将开始转写。"],
-      queued: [1, "排队转写中", "转写任务较多，请耐心等待。"],
-      transcribing: [1, "正在转写", "正在把录音转成文字。"],
-      summarizing: [2, "正在生成纪要", "转写完成，正在整理会议纪要。"],
+      announced: [0, "upload", "录音上传中", "长时间没有进展的话，可以在录音机「历史会议」里重新上传"],
+      uploaded: [1, "audio", "准备转写", WAIT_HINT],
+      processing: [1, "audio", "准备转写", WAIT_HINT],
+      queued: [1, "hourglass", "排队等待转写", WAIT_HINT],
+      transcribing: [1, "audio", "正在转写", WAIT_HINT],
+      summarizing: [2, "sparkles", "正在生成纪要", WAIT_HINT],
     };
     const GRANT_ERRORS = {
-      not_registered: "你还没有 Poco 账号，请联系管理员开通后刷新本页面。",
-      disabled: "你的 Poco 账号已停用，请联系管理员恢复后刷新本页面。",
+      not_registered: "你还没有开通 Poco 账号，请联系管理员开通后刷新本页",
+      disabled: "你的 Poco 账号已停用，请联系管理员恢复后刷新本页",
     };
-    const DONE_STEP = 3;
-    let timer;
+    const $ = (id) => document.getElementById(id);
+    let timer, currentIcon = "loader";
+
+    function describe(data) {
+      if (data.status === "failed") {
+        return { tone: "danger", icon: "x-circle", title: "纪要生成失败", desc: "请联系管理员处理", finished: true };
+      }
+      if (data.status !== "completed") {
+        const [step, icon, title, desc] = PROGRESS[data.status];
+        return { tone: "primary", icon, title, desc, step, finished: false };
+      }
+      if (data.view_url) {
+        return { tone: "success", icon: "check-circle", title: "纪要已生成", step: LAST_STEP + 1, finished: true };
+      }
+      if (data.grant_error) {
+        return { tone: "warning", icon: "lock", title: "暂时无法查看纪要", step: LAST_STEP + 1, finished: true,
+                 desc: GRANT_ERRORS[data.grant_error] ?? "无法为你开通查看权限，请联系管理员" };
+      }
+      return { tone: "primary", icon: "loader", title: "正在开通查看权限", desc: "稍等几秒就能查看",
+               step: LAST_STEP, finished: false };
+    }
+
+    function showIcon(name) {
+      if (name === currentIcon) return;
+      currentIcon = name;
+      const box = $("status-icon");
+      box.querySelectorAll("[data-icon]").forEach((el) => { el.hidden = el.dataset.icon !== name; });
+      box.classList.remove("pop");
+      void box.offsetWidth;
+      box.classList.add("pop");
+    }
 
     function render(data) {
-      let step = DONE_STEP, state = "", title, desc, finished = true;
-      if (data.status === "failed") {
-        state = "failed";
-        title = "纪要生成失败";
-        desc = "请联系管理员处理，处理完成后会通过钉钉工作通知发给你。";
-      } else if (data.status !== "completed") {
-        [step, title, desc] = PROGRESS[data.status];
-        finished = false;
-      } else if (data.view_url) {
-        state = "completed";
-        title = "纪要已生成";
-        desc = "也已推送到你的钉钉工作通知。";
-      } else if (data.grant_error) {
-        state = "error";
-        title = "无法查看纪要";
-        desc = GRANT_ERRORS[data.grant_error] ?? "无法为你开通查看权限，请联系管理员。";
-      } else {
-        title = "纪要已生成";
-        desc = "正在为你开通查看权限，请稍候…";
-        finished = false;
+      const state = describe(data);
+      $("meeting").className = `card meeting tone-${state.tone}`;
+      showIcon(state.icon);
+      $("title").textContent = state.title;
+      $("desc").textContent = state.desc ?? "";
+      $("desc").hidden = !state.desc;
+      // A failed meeting does not say which step broke, so it shows no steps.
+      $("steps").hidden = state.step === undefined;
+      if (state.step !== undefined) {
+        $("steps-fill").style.width = `${(Math.min(state.step, LAST_STEP) / LAST_STEP) * 75}%`;
+        document.querySelectorAll(".step").forEach((li, i) => {
+          li.classList.toggle("done", i < state.step);
+          li.classList.toggle("active", i === state.step);
+        });
       }
-
-      document.getElementById("state").className = `card ${state}`;
-      document.querySelectorAll(".steps li").forEach((li, i) => {
-        li.className = i < step || (i === step && step === DONE_STEP) ? "done" : i === step ? "active" : "";
-      });
-      document.getElementById("title").textContent = title;
-      document.getElementById("desc").textContent = desc;
-      const view = document.getElementById("view");
-      view.hidden = !data.view_url;
-      if (data.view_url) view.href = data.view_url;
-      document.getElementById("notice").hidden = finished;
-      document.getElementById("member").hidden = !data.member;
-      if (finished) clearInterval(timer);
+      $("view").hidden = !data.view_url;
+      if (data.view_url) $("view").href = data.view_url;
+      $("member").hidden = !data.member;
+      if (state.finished) clearInterval(timer);
     }
 
     async function load() {
@@ -121,8 +194,21 @@
       if (res.ok) render(await res.json());
     }
 
+    $("unsubscribe").addEventListener("click", async () => {
+      const confirmed = await confirmDialog({
+        title: "不再自动推送？",
+        message: `以后「${ROOM_NAME}」的会议纪要不会再自动发给你，再次扫码可重新加入。`,
+        confirmText: "不再推送",
+        danger: true,
+      });
+      if (!confirmed) return;
+      const res = await fetch("/rooms/{{ room.code }}/unsubscribe", { method: "POST" });
+      if (!res.ok) { toast("操作失败，请稍后重试", "danger"); return; }
+      $("member").hidden = true;
+      $("left").hidden = false;
+    });
+
     load();
     timer = setInterval(load, 10000);
   </script>
-</body>
-</html>
+{% endblock %}

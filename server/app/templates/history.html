@@ -1,0 +1,39 @@
+{% extends "_base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_meeting_list.html" import meeting_list %}
+
+{% block title %}我的会议{% endblock %}
+
+{% block style %}
+    .group { margin-top: 0; }
+    .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .pager-btn { display: inline-flex; align-items: center; gap: 2px; height: 36px; padding: 0 14px;
+                 border-radius: 18px; background: var(--card); box-shadow: var(--shadow); font-size: 14px;
+                 color: var(--primary); transition: transform .15s; }
+    .pager-btn:active { transform: scale(.95); }
+    .pager-btn.disabled { color: var(--text-3); opacity: .5; pointer-events: none; }
+    .pager-info { font-size: 13px; color: var(--text-3); }
+{% endblock %}
+
+{% block content %}
+  <section class="group">
+    {% if meetings %}
+    <div class="group-head"><span>共 {{ total }} 场会议</span></div>
+    <div class="card flush">{{ meeting_list(meetings) }}</div>
+    {% else %}
+    <div class="card empty">
+      {{ icon("inbox") }}
+      <h3>还没有会议</h3>
+      <p>扫描录音机上的会议二维码后，会议会出现在这里</p>
+    </div>
+    {% endif %}
+  </section>
+
+  {% if pages > 1 %}
+  <nav class="pager">
+    <a class="pager-btn {{ 'disabled' if page <= 1 }}" href="?page={{ page - 1 }}">{{ icon("chevron-left") }}上一页</a>
+    <span class="pager-info">第 {{ page }} / {{ pages }} 页</span>
+    <a class="pager-btn {{ 'disabled' if page >= pages }}" href="?page={{ page + 1 }}">下一页{{ icon("chevron-right") }}</a>
+  </nav>
+  {% endif %}
+{% endblock %}

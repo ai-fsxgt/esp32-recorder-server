@@ -133,6 +133,21 @@ async def fetch_user(auth_code: str) -> DingtalkUser:
         return await _get_member(client, member["userid"])
 
 
+async def fetch_user_by_auth_code(code: str) -> DingtalkUser:
+    """Exchange a JSAPI free-login code; the app token only resolves members of our organization."""
+    async with httpx.AsyncClient(timeout=10) as client:
+        info = (
+            await _oapi(
+                client,
+                "POST",
+                "/topapi/v2/user/getuserinfo",
+                params={"access_token": await _get_app_token(client)},
+                json={"code": code},
+            )
+        )["result"]
+        return await _get_member(client, info["userid"])
+
+
 async def find_member(userid: str) -> DingtalkUser | None:
     async with httpx.AsyncClient(timeout=10) as client:
         try:

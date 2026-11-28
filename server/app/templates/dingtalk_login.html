@@ -1,0 +1,45 @@
+{% extends "_base.html" %}
+{% from "_icons.html" import icon %}
+
+{% block title %}登录{% endblock %}
+
+{% block style %}
+    .page { min-height: 100vh; justify-content: center; }
+    .login { padding: 36px 24px 28px; text-align: center; }
+    .login h2 { margin-top: 18px; font-size: 18px; font-weight: 600; }
+    .login p { margin-top: 6px; font-size: 13px; color: var(--text-3); word-break: break-all; }
+{% endblock %}
+
+{% block content %}
+  <section id="login" class="card login tone-primary">
+    <div class="hero-icon">
+      <span id="loading">{{ icon("loader", "spin") }}</span>
+      <span id="failed" hidden>{{ icon("alert-circle") }}</span>
+    </div>
+    <h2 id="title">正在通过钉钉登录…</h2>
+    <p id="detail">无需任何操作，稍等片刻即可</p>
+  </section>
+{% endblock %}
+
+{% block script %}
+  <script src="https://g.alicdn.com/dingding/dingtalk-jsapi/2.10.3/dingtalk.open.js"></script>
+  <script>
+    const STATE = {{ state | tojson }};
+    dd.ready(() => {
+      dd.runtime.permission.requestAuthCode({
+        corpId: {{ corp_id | tojson }},
+        onSuccess: (result) => {
+          const query = new URLSearchParams({ code: result.code, state: STATE });
+          location.replace(`/auth/dingtalk/jsapi?${query}`);
+        },
+        onFail: (err) => {
+          document.getElementById("login").className = "card login tone-danger";
+          document.getElementById("loading").hidden = true;
+          document.getElementById("failed").hidden = false;
+          document.getElementById("title").textContent = "钉钉登录失败";
+          document.getElementById("detail").textContent = `请关闭页面后重新扫码。错误信息：${JSON.stringify(err)}`;
+        },
+      });
+    });
+  </script>
+{% endblock %}
