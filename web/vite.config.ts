@@ -34,7 +34,16 @@ export default ({ mode }: ConfigEnv): UserConfigExport => {
         clientFiles: ["./index.html", "./src/{views,components}/*"]
       }
     },
-    plugins: getPluginsList(VITE_CDN, VITE_COMPRESSION),
+    plugins: [
+      ...getPluginsList(VITE_CDN, VITE_COMPRESSION),
+      {
+        name: "disable-request-timeout",
+        configureServer(server) {
+          // Device uploads can take longer than Node's default 5-minute request timeout.
+          (server.httpServer as import("node:http").Server).requestTimeout = 0;
+        }
+      }
+    ],
     // https://cn.vitejs.dev/config/dep-optimization-options.html#dep-optimization-options
     optimizeDeps: {
       include,
