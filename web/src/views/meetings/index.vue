@@ -67,6 +67,7 @@ const statusTagType: Record<string, "success" | "danger" | "info" | "primary"> =
   {
     completed: "success",
     failed: "danger",
+    announced: "info",
     uploaded: "info"
   };
 
@@ -165,16 +166,14 @@ onMounted(load);
       </el-table-column>
       <el-table-column label="操作" width="160" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="playing = row">播放</el-button>
-          <el-link
-            v-if="row.status === 'completed'"
-            :href="row.view_url"
-            target="_blank"
+          <el-button
+            v-if="row.audio_url"
+            link
             type="primary"
-            class="ml-3"
+            @click="playing = row"
           >
-            纪要
-          </el-link>
+            播放
+          </el-button>
           <el-button
             v-if="row.status === 'failed'"
             link

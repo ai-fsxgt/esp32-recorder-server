@@ -1,4 +1,5 @@
 import re
+import secrets
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.models import Device, FirmwareRelease, LogFile, LogReport, Meeting, Room
-from app.services import BEIJING, get_or_create_room, latest_firmware_version, room_url
+from app.services import BEIJING, get_or_create_room, latest_firmware_version, scan_url
 from app.storage import storage
 
 router = APIRouter()
@@ -25,6 +26,14 @@ _WAV_BYTES_PER_SEC = 32000
 DeviceId = Annotated[str, Form(min_length=1, max_length=32)]
 RoomName = Annotated[str, Form(max_length=100)]
 FirmwareVersion = Annotated[str, Form(max_length=32)]
+
+
+class Announcement(BaseModel):
+    device_id: str = Field(min_length=1, max_length=32)
+    room_name: str = Field(max_length=100)
+    firmware_version: str = Field(max_length=32)
+    file_name: str = Field(max_length=64)
+    duration_sec: int = Field(ge=0)
 
 
 class Heartbeat(BaseModel):
@@ -55,6 +64,39 @@ async def _register_device(
     return room
 
 
+def _started_at(file_name: str) -> datetime:
+    match = _RECORDING_NAME.match(file_name)
+    if match is None:
+        raise HTTPException(400, "录音文件名格式错误")
+    return datetime.strptime(match[1], "%Y%m%d_%H%M%S").replace(tzinfo=BEIJING)
+
+
+@router.post("/api/recordings/announce")
+async def announce_recording(body: Announcement, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    """Called when a meeting ends, before its upload, to get the meeting's QR code URL."""
+    started_at = _started_at(body.file_name)
+    room = await _register_device(session, body.device_id, body.room_name, body.firmware_version, {})
+    await session.execute(
+        pg_insert(Meeting)
+        .values(
+            room_id=room.id,
+            device_id=body.device_id,
+            firmware_version=body.firmware_version,
+            file_name=body.file_name,
+            scan_code=secrets.token_urlsafe(8),
+            started_at=started_at,
+            duration_sec=body.duration_sec,
+            status="announced",
+        )
+        .on_conflict_do_nothing(index_elements=["device_id", "file_name"])
+    )
+    scan_code = await session.scalar(
+        select(Meeting.scan_code).where(Meeting.device_id == body.device_id, Meeting.file_name == body.file_name)
+    )
+    await session.commit()
+    return {"qr_url": scan_url(scan_code)}
+
+
 @router.post("/api/recordings")
 async def upload_recording(
     device_id: DeviceId,
@@ -62,22 +104,28 @@ async def upload_recording(
     file: UploadFile,
     room_name: RoomName = "",
     session: AsyncSession = Depends(get_session),
-) -> dict[str, str]:
-    match = _RECORDING_NAME.match(file.filename or "")
-    if match is None:
-        raise HTTPException(400, "录音文件名格式错误")
-    # Devices resend a file when the response got lost; keep the first copy.
-    exists = await session.scalar(
-        select(Meeting.id).where(Meeting.device_id == device_id, Meeting.file_name == file.filename)
+) -> dict[str, bool]:
+    started_at = _started_at(file.filename or "")
+    status = await session.scalar(
+        select(Meeting.status).where(Meeting.device_id == device_id, Meeting.file_name == file.filename)
     )
     # No row locks or pooled connection are held while the file streams to storage.
     await session.commit()
+    # Devices resend a file when the response got lost; keep the first copy.
+    received = status not in (None, "announced")
     key = f"recordings/{device_id}/{file.filename}"
-    if exists is None:
+    if not received:
         await storage.put_stream(key, file.file, file.size, "audio/wav")
 
     room = await _register_device(session, device_id, room_name, firmware_version, {})
-    if exists is None:
+    if not received:
+        recording = {
+            "duration_sec": max(file.size - _WAV_HEADER_SIZE, 0) // _WAV_BYTES_PER_SEC,
+            "wav_size": file.size,
+            "wav_key": key,
+            "status": "uploaded",
+            "next_run_at": func.now(),
+        }
         await session.execute(
             pg_insert(Meeting)
             .values(
@@ -85,24 +133,24 @@ async def upload_recording(
                 device_id=device_id,
                 firmware_version=firmware_version,
                 file_name=file.filename,
-                started_at=datetime.strptime(match[1], "%Y%m%d_%H%M%S").replace(tzinfo=BEIJING),
-                duration_sec=max(file.size - _WAV_HEADER_SIZE, 0) // _WAV_BYTES_PER_SEC,
-                wav_size=file.size,
-                wav_key=key,
-                status="uploaded",
+                scan_code=secrets.token_urlsafe(8),
+                started_at=started_at,
+                **recording,
             )
-            .on_conflict_do_nothing(index_elements=["device_id", "file_name"])
+            .on_conflict_do_update(
+                index_elements=["device_id", "file_name"], set_=recording, where=Meeting.status == "announced"
+            )
         )
     await session.commit()
-    return {"url": room_url(room)}
+    return {"ok": True}
 
 
 @router.post("/api/heartbeat")
-async def heartbeat(body: Heartbeat, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+async def heartbeat(body: Heartbeat, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
     status = body.model_dump(exclude={"device_id", "room_name", "firmware_version"})
-    room = await _register_device(session, body.device_id, body.room_name, body.firmware_version, status)
+    await _register_device(session, body.device_id, body.room_name, body.firmware_version, status)
     await session.commit()
-    return {"qr_url": room_url(room)}
+    return {"ok": True}
 
 
 @router.post("/api/logs")

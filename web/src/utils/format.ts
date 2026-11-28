@@ -1,6 +1,7 @@
 import dayjs from "dayjs";
 
 export const meetingStatusText: Record<string, string> = {
+  announced: "等待上传",
   uploaded: "等待处理",
   processing: "转码提交中",
   queued: "排队转写",
@@ -29,7 +30,8 @@ export function formatDuration(sec: number | null): string {
   return m > 0 ? `${m}分${s}秒` : `${s}秒`;
 }
 
-export function formatSize(bytes: number): string {
+export function formatSize(bytes: number | null): string {
+  if (bytes === null) return "-";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;

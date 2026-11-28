@@ -2,14 +2,19 @@ import asyncio
 import logging
 import tempfile
 from datetime import timedelta
+from itertools import batched
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import dingtalk
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Meeting, Room
-from app.services import BEIJING
+from app.models import Meeting, MeetingRecipient, Room, RoomMember, User
+from app.services import BEIJING, format_duration, format_started_at, scan_url, unsubscribe_url
 from app.storage import storage
 from app.transcriber.base import Transcriber
 from app.transcriber.poco import PocoTranscriber
@@ -21,10 +26,15 @@ MAX_ATTEMPTS = 5
 PROCESS_LEASE = timedelta(minutes=30)
 POLL_INTERVAL = timedelta(seconds=30)
 POLLING_STATUSES = ("queued", "transcribing", "summarizing")
+FINISHED_STATUSES = ("completed", "failed")
 POLL_BATCH = 50
 CLEANUP_BATCH = 200
 IDLE_SLEEP_SEC = 5
 CLEANUP_SLEEP_SEC = 3600
+NOTIFY_BATCH = 50
+NOTIFY_SLEEP_SEC = 10
+# DingTalk accepts at most this many receivers per work notification.
+NOTIFY_RECEIVERS = 100
 
 
 async def _claim_meeting() -> Meeting | None:
@@ -83,7 +93,7 @@ async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
                 await session.commit()
         else:
             await storage.download(meeting.audio_key, mp3)
-        result = await transcriber.submit(mp3, f"{title}.mp3")
+        ref = await transcriber.submit(mp3, f"{title}.mp3")
 
     async with SessionLocal() as session:
         await session.execute(
@@ -92,8 +102,7 @@ async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
             .values(
                 status="queued",
                 transcriber=transcriber.name,
-                transcriber_ref=result.ref,
-                view_url=result.view_url,
+                transcriber_ref=ref,
                 error_message=None,
                 locked_until=None,
                 next_run_at=func.now() + POLL_INTERVAL,
@@ -102,8 +111,23 @@ async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
         await session.commit()
 
 
+async def _add_member_recipients(session: AsyncSession, meeting: Meeting) -> None:
+    """When a meeting finishes, the members of a room with auto push receive it too."""
+    members = (
+        select(literal(meeting.id), RoomMember.user_id)
+        .join(Room, Room.id == RoomMember.room_id)
+        .where(RoomMember.room_id == meeting.room_id, Room.auto_push)
+    )
+    await session.execute(
+        pg_insert(MeetingRecipient)
+        .from_select(["meeting_id", "user_id"], members)
+        .on_conflict_do_nothing(index_elements=["meeting_id", "user_id"])
+    )
+
+
 async def _record_failure(meeting: Meeting, error: str) -> None:
-    if meeting.attempts >= MAX_ATTEMPTS:
+    failed = meeting.attempts >= MAX_ATTEMPTS
+    if failed:
         values = {"status": "failed"}
     else:
         values = {"status": "uploaded", "next_run_at": func.now() + timedelta(minutes=2**meeting.attempts)}
@@ -113,6 +137,8 @@ async def _record_failure(meeting: Meeting, error: str) -> None:
             .where(Meeting.id == meeting.id)
             .values(**values, locked_until=None, error_message=error[:2000])
         )
+        if failed:
+            await _add_member_recipients(session, meeting)
         await session.commit()
 
 
@@ -153,11 +179,125 @@ async def poll_loop(transcriber: Transcriber) -> None:
                 except Exception:
                     logger.exception("Polling meeting %s failed", meeting.id)
                     continue
+                if result.status in FINISHED_STATUSES:
+                    await _add_member_recipients(session, meeting)
                 meeting.status = result.status
                 meeting.error_message = result.error
             await session.commit()
         if len(meetings) < POLL_BATCH:
             await asyncio.sleep(IDLE_SLEEP_SEC)
+
+
+def _notification(meeting: Meeting, room: Room, member: bool) -> dict[str, Any]:
+    completed = meeting.status == "completed"
+    title = "会议纪要已生成" if completed else "会议纪要生成失败"
+    lines = [
+        f"### {title}",
+        f"**{room.name}**",
+        f"{format_started_at(meeting.started_at)} · {format_duration(meeting.duration_sec)}",
+    ]
+    if not completed:
+        lines.append("请联系管理员处理，处理完成后会再次通知你。")
+    buttons = [
+        {"title": "查看纪要", "action_url": meeting.view_url}
+        if completed
+        else {"title": "查看详情", "action_url": scan_url(meeting.scan_code)}
+    ]
+    if member:
+        buttons.append({"title": "不再推送本会议室", "action_url": unsubscribe_url(room)})
+    return {
+        "msgtype": "action_card",
+        "action_card": {
+            "title": f"{title}：{room.name}",
+            "markdown": "\n\n".join(lines),
+            "btn_orientation": "1",
+            "btn_json_list": buttons,
+        },
+    }
+
+
+async def _notify(meeting_id: int, transcriber: Transcriber) -> None:
+    """Grant the meeting's new recipients access to the minutes, then send them a work notification."""
+    async with SessionLocal() as session:
+        # A retry may have reopened the meeting since it was listed.
+        meeting = await session.scalar(
+            select(Meeting)
+            .where(Meeting.id == meeting_id, Meeting.status.in_(FINISHED_STATUSES))
+            .with_for_update(skip_locked=True)
+        )
+        if meeting is None:
+            return
+        room = await session.get(Room, meeting.room_id)
+        rows = (
+            await session.execute(
+                select(MeetingRecipient, User)
+                .join(User, User.id == MeetingRecipient.user_id)
+                .where(
+                    MeetingRecipient.meeting_id == meeting.id,
+                    MeetingRecipient.notified_at.is_(None),
+                    MeetingRecipient.grant_error.is_(None),
+                )
+            )
+        ).all()
+
+        if meeting.status == "completed":
+            pending = [(recipient, user) for recipient, user in rows if recipient.granted_at is None]
+            if pending:
+                result = await transcriber.grant(
+                    meeting.transcriber_ref, [(user.job_number, user.name) for _, user in pending]
+                )
+                meeting.view_url = result.view_url
+                for recipient, user in pending:
+                    recipient.grant_error = result.skipped.get(user.job_number)
+                    if recipient.grant_error is None:
+                        recipient.granted_at = func.now()
+                    else:
+                        logger.warning(
+                            "Poco skipped %s for meeting %s: %s", user.job_number, meeting.id, recipient.grant_error
+                        )
+            rows = [(recipient, user) for recipient, user in rows if recipient.grant_error is None]
+
+        member_ids = set()
+        if room.auto_push:
+            member_ids = set(await session.scalars(select(RoomMember.user_id).where(RoomMember.room_id == room.id)))
+        # Each sent batch is marked on its own, so a later failing batch does not make it resend.
+        for member in (True, False):
+            group = [(recipient, user) for recipient, user in rows if (user.id in member_ids) == member]
+            for chunk in batched(group, NOTIFY_RECEIVERS):
+                try:
+                    await dingtalk.send_work_notification(
+                        [user.dingtalk_userid for _, user in chunk], _notification(meeting, room, member)
+                    )
+                except Exception:
+                    logger.exception("Notifying %s recipients of meeting %s failed", len(chunk), meeting.id)
+                    continue
+                for recipient, _ in chunk:
+                    recipient.notified_at = func.now()
+        await session.commit()
+
+
+async def notify_loop(transcriber: Transcriber) -> None:
+    while True:
+        async with SessionLocal() as session:
+            meeting_ids = (
+                await session.scalars(
+                    select(MeetingRecipient.meeting_id)
+                    .join(Meeting, Meeting.id == MeetingRecipient.meeting_id)
+                    .where(
+                        MeetingRecipient.notified_at.is_(None),
+                        MeetingRecipient.grant_error.is_(None),
+                        Meeting.status.in_(FINISHED_STATUSES),
+                    )
+                    .distinct()
+                    .limit(NOTIFY_BATCH)
+                )
+            ).all()
+        for meeting_id in meeting_ids:
+            try:
+                await _notify(meeting_id, transcriber)
+            except Exception:
+                logger.exception("Notifying recipients of meeting %s failed", meeting_id)
+        await asyncio.sleep(NOTIFY_SLEEP_SEC)
 
 
 async def cleanup_loop() -> None:
@@ -189,4 +329,4 @@ async def cleanup_loop() -> None:
 async def run_worker() -> None:
     transcriber = PocoTranscriber()
     loops = [process_loop(transcriber) for _ in range(settings.transcode_concurrency)]
-    await asyncio.gather(*loops, poll_loop(transcriber), cleanup_loop())
+    await asyncio.gather(*loops, poll_loop(transcriber), notify_loop(transcriber), cleanup_loop())
