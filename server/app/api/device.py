@@ -176,9 +176,8 @@ async def upload_logs(
 
 @router.get("/api/firmware/latest")
 async def latest_firmware(request: Request, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
-    version = await latest_firmware_version(session)
-    if version is None:
-        raise HTTPException(404, "暂无固件")
+    # 0.0.0 is below every device version, so devices show "up to date" while no firmware is uploaded.
+    version = await latest_firmware_version(session) or "0.0.0"
     # Served from the host the device already reaches, whatever the public domain is.
     return {"version": version, "url": f"{str(request.base_url).rstrip('/')}/firmware/{version}.bin"}
 

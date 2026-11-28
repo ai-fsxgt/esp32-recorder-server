@@ -46,7 +46,7 @@ pnpm build        # 产物 base 为 /admin/
 - **多实例并发安全**：`api` 不保存本地状态，可以多进程、多机部署。所有领取任务的查询都用 `with_for_update(skip_locked=True)`，处理中的会议用 `locked_until` 作为租约。新增后台任务时要沿用这个模式。数据库迁移在 `alembic/env.py` 里用 PostgreSQL advisory lock 串行执行，容器启动时自动迁移（`server/start.sh`）。
 - 转写服务抽象在 `app/transcriber/base.py`，目前实现是 `poco.py`。所有听记都属于 Poco 上一个专用账号，再按工号授权给接收人；更换转写服务只需新增一个实现。
 - 工号以钉钉为准（`dingtalk.employee_number`）：优先取工号字段，为空时 4–8 位数字的 userid 就是工号；工号与 Poco 用户名通用。
-- 固件检查更新接口返回的下载地址取自 `request.base_url`（设备当前访问的地址），不是 `PUBLIC_BASE_URL`。代理时必须保留 Host 头：nginx 已设置 `proxy_set_header Host $http_host`，vite 代理不要开启 `changeOrigin`。
+- 固件检查更新接口返回的下载地址取自 `request.base_url`（设备当前访问的地址），不是 `PUBLIC_BASE_URL`。代理时必须保留 Host 头：nginx 已设置 `proxy_set_header Host $http_host`，vite 代理必须用对象写法 `{ target }`（字符串简写会默认开启 `changeOrigin`，把 Host 改成 localhost:8100）。
 
 ## 前端
 
