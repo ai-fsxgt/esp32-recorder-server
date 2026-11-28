@@ -22,18 +22,6 @@ services:
     volumes:
       - s3_data:/data
 
-  migrate:
-    image: ghcr.io/ai-fsxgt/recorder-server:${IMAGE_TAG:-latest}
-    restart: "no"
-    env_file: .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://recorder:${POSTGRES_PASSWORD}@postgres:5432/recorder
-      S3_ENDPOINT: s3:9000
-    command: alembic upgrade head
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   api:
     image: ghcr.io/ai-fsxgt/recorder-server:${IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -41,28 +29,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://recorder:${POSTGRES_PASSWORD}@postgres:5432/recorder
       S3_ENDPOINT: s3:9000
-    command: >
-      uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2}
-      --proxy-headers --forwarded-allow-ips=*
     depends_on:
-      migrate:
-        condition: service_completed_successfully
-      s3:
-        condition: service_started
-
-  worker:
-    image: ghcr.io/ai-fsxgt/recorder-server:${IMAGE_TAG:-latest}
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://recorder:${POSTGRES_PASSWORD}@postgres:5432/recorder
-      S3_ENDPOINT: s3:9000
-    command: python -m app.worker
-    deploy:
-      replicas: ${WORKER_REPLICAS:-1}
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       s3:
         condition: service_started
 

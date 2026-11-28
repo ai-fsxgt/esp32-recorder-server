@@ -9,12 +9,13 @@
 | 服务 | 作用 |
 |---|---|
 | `web` | Nginx：管理后台静态页面（`/admin/`），其余请求转发给 `api` |
-| `api` | FastAPI：设备接口、扫码页、钉钉登录、管理后台接口 |
-| `worker` | 后台任务：WAV 转 mp3 → 提交转写 → 查询进度 → 授权并推送钉钉通知；定期删除过期的原始 WAV |
+| `api` | FastAPI：设备接口、扫码页、钉钉登录、管理后台接口；同时在后台处理会议（WAV 转 mp3 → 提交转写 → 查询进度 → 授权并推送钉钉通知），定期删除过期的原始 WAV |
 | `postgres` | 数据库 |
 | `s3` | RustFS 对象存储（S3 协议），存放录音、日志、固件 |
 
-`api` 和 `worker` 都不保存本地状态，可以多开：`api` 用 `API_WORKERS` 调进程数，`worker` 用 `WORKER_REPLICAS` 调容器数。多个 worker 通过数据库 `FOR UPDATE SKIP LOCKED` 领取任务，互不冲突。
+`api` 不保存本地状态，可以多开：用 `API_WORKERS` 调进程数，也可以在其他服务器上再部署实例。每个进程都会领取会议任务，通过数据库 `FOR UPDATE SKIP LOCKED` 互不冲突；只想处理接口请求的实例设 `TASK_PULL_ENABLED=false`。
+
+`api` 容器启动时自动执行数据库迁移，多个实例同时启动时通过 PostgreSQL advisory lock 排队，只会迁移一次。
 
 ### 会议处理流程
 
@@ -70,7 +71,7 @@
    docker compose up -d
    ```
 
-   首次启动会自动建表、创建存储桶和初始管理员账号。
+   每次启动会自动迁移数据库，首次启动还会创建存储桶和初始管理员账号。
 5. 打开 `http://<服务器>:<HTTP_PORT>/admin/` 登录管理后台；设备上的"上传服务器"填写这台服务器的地址和 `HTTP_PORT`。
 
 升级：把 `.env` 中的 `IMAGE_TAG` 改成新版本号，再执行 `docker compose pull && docker compose up -d`。
@@ -85,8 +86,7 @@ cd server
 cp ../.env.example .env   # 再补充 DATABASE_URL 和 S3_ENDPOINT（compose 部署时由 docker-compose.yml 注入）
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --port 8100 --reload
-uv run python -m app.worker
+uv run uvicorn app.main:app --port 8100 --reload   # 接口和后台任务一起运行；.env 设 TASK_PULL_ENABLED=false 可不处理会议（也就不需要 ffmpeg）
 
 # 前端（开发服务器把 /admin/api、/media、/firmware 代理到 localhost:8100）
 cd web
@@ -109,5 +109,6 @@ git push origin v1.0.0
 
 - 心跳每台设备每分钟一次，每次只更新一行设备状态，不保存历史。
 - 每个 `api` 进程同时最多接收 `MAX_CONCURRENT_UPLOADS` 个录音上传，超出的直接返回 503（在读取请求体之前），设备显示上传失败，由用户在会议历史中重新上传。
+- 同时转码的会议数 = `API_WORKERS` × `TRANSCODE_CONCURRENCY`（多实例时再乘实例数）。
 - 转写速度取决于 Poco 的转写并发，会议多时在 Poco 侧扩容。
 - 原始 WAV 保留 `WAV_RETENTION_DAYS` 天后删除，mp3 长期保留（约 14 MB/小时）。

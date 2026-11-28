@@ -20,6 +20,8 @@ class Settings(BaseSettings):
 
     # Uploads accepted at once per API process; extra ones get 503 so devices back off.
     max_concurrent_uploads: int = 20
+    # Whether this process claims meetings for transcoding, transcription polling, DingTalk notifications and WAV cleanup.
+    task_pull_enabled: bool = True
     transcode_concurrency: int = 2
     wav_retention_days: int = 30
 
