@@ -4,3 +4,4 @@ server/.env
 .idea
 __pycache__/
 server/.venv/
+.claude/
