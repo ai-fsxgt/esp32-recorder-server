@@ -1,6 +1,7 @@
 import re
 import secrets
 from datetime import datetime, timedelta
+from enum import IntEnum
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -46,10 +47,17 @@ async def get_or_create_room(session: AsyncSession, name: str) -> Room:
     return await session.scalar(select(Room).where(Room.name == name))
 
 
+class ChipRev(IntEnum):
+    """ESP32-P4 chip major revision; firmware built for one does not run on the other."""
+
+    V1 = 1
+    V3 = 3
+
+
 def parse_version(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-async def latest_firmware_version(session: AsyncSession) -> str | None:
-    versions = (await session.scalars(select(FirmwareRelease.version))).all()
+async def latest_firmware_version(session: AsyncSession, chip_rev: ChipRev) -> str | None:
+    versions = (await session.scalars(select(FirmwareRelease.version).where(FirmwareRelease.chip_rev == chip_rev))).all()
     return max(versions, key=parse_version, default=None)

@@ -42,7 +42,7 @@
 | 路径 | 说明 |
 |---|---|
 | `/api/recordings/announce`、`/api/recordings`、`/api/heartbeat`、`/api/logs`、`/api/firmware/latest` | 设备接口 |
-| `/firmware/<版本>.bin` | 固件下载 |
+| `/firmware/rev<芯片版本>/<版本>.bin` | 固件下载（芯片版本为 1 或 3） |
 | `/m/<code>` | 会议扫码页（设备二维码地址），需要钉钉登录 |
 | `/rooms/<code>/unsubscribe` | 退出会议室常驻名单 |
 | `/auth/dingtalk/callback` | 钉钉登录回调 |

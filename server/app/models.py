@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -112,9 +113,12 @@ class LogFile(Base):
 
 class FirmwareRelease(Base):
     __tablename__ = "firmware_releases"
+    __table_args__ = (UniqueConstraint("chip_rev", "version"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    version: Mapped[str] = mapped_column(String(32), unique=True)
+    # ESP32-P4 chip major revision (1 or 3); builds for one do not run on the other.
+    chip_rev: Mapped[int] = mapped_column(SmallInteger)
+    version: Mapped[str] = mapped_column(String(32))
     object_key: Mapped[str] = mapped_column(String(255))
     size: Mapped[int] = mapped_column(Integer)
     note: Mapped[str] = mapped_column(Text, default="")

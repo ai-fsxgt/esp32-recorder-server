@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.models import Device, FirmwareRelease, LogFile, LogReport, Meeting, Room
-from app.services import BEIJING, get_or_create_room, latest_firmware_version, scan_url
+from app.services import BEIJING, ChipRev, get_or_create_room, latest_firmware_version, scan_url
 from app.storage import storage
 
 router = APIRouter()
@@ -186,16 +186,22 @@ async def upload_logs(
 
 
 @router.get("/api/firmware/latest")
-async def latest_firmware(request: Request, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+async def latest_firmware(
+    request: Request, chip_rev: ChipRev = ChipRev.V3, session: AsyncSession = Depends(get_session)
+) -> dict[str, str]:
     # 0.0.0 is below every device version, so devices show "up to date" while no firmware is uploaded.
-    version = await latest_firmware_version(session) or "0.0.0"
+    version = await latest_firmware_version(session, chip_rev) or "0.0.0"
     # Served from the host the device already reaches, whatever the public domain is.
-    return {"version": version, "url": f"{str(request.base_url).rstrip('/')}/firmware/{version}.bin"}
+    return {"version": version, "url": f"{str(request.base_url).rstrip('/')}/firmware/rev{chip_rev}/{version}.bin"}
 
 
-@router.get("/firmware/{version}.bin")
-async def download_firmware(version: str, session: AsyncSession = Depends(get_session)) -> StreamingResponse:
-    release = await session.scalar(select(FirmwareRelease).where(FirmwareRelease.version == version))
+@router.get("/firmware/rev{chip_rev}/{version}.bin")
+async def download_firmware(
+    chip_rev: ChipRev, version: str, session: AsyncSession = Depends(get_session)
+) -> StreamingResponse:
+    release = await session.scalar(
+        select(FirmwareRelease).where(FirmwareRelease.chip_rev == chip_rev, FirmwareRelease.version == version)
+    )
     if release is None:
         raise HTTPException(404, "固件不存在")
     return StreamingResponse(
