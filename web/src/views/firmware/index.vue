@@ -12,6 +12,11 @@ defineOptions({
 const releases = ref<Firmware[]>([]);
 const loading = ref(false);
 
+// Releases come newest first, and versions only rise within a chip revision.
+function isLatest(row: Firmware, index: number) {
+  return releases.value.findIndex(r => r.chip_rev === row.chip_rev) === index;
+}
+
 async function load() {
   loading.value = true;
   try {
@@ -59,12 +64,15 @@ async function submit() {
   data.append("note", form.note);
   data.append("file", form.file);
   uploading.value = true;
+  let chipRev: number;
   try {
-    await uploadFirmware(data);
+    chipRev = (await uploadFirmware(data)).chip_rev;
   } finally {
     uploading.value = false;
   }
-  message("上传成功，设备检查更新时即可获取", { type: "success" });
+  message(`上传成功，已识别为 v${chipRev}.x 芯片固件，设备检查更新时即可获取`, {
+    type: "success"
+  });
   dialogVisible.value = false;
   load();
 }
@@ -76,16 +84,22 @@ onMounted(load);
   <el-card shadow="never">
     <div class="mb-4 flex items-center justify-between">
       <span class="text-gray-500">
-        设备检查更新时会获取版本号最高的固件，上传的版本号必须高于现有版本。
+        v1.x 和 v3.x
+        芯片的固件分开管理，上传时自动识别芯片版本；设备检查更新时获取本芯片版本号最高的固件，同一芯片新上传的版本号必须高于现有版本。
       </span>
       <el-button type="primary" @click="openDialog">上传固件</el-button>
     </div>
 
     <el-table v-loading="loading" :data="releases" border>
+      <el-table-column label="芯片" width="80">
+        <template #default="{ row }">v{{ row.chip_rev }}.x</template>
+      </el-table-column>
       <el-table-column label="版本" width="120">
         <template #default="{ row, $index }">
           {{ row.version }}
-          <el-tag v-if="$index === 0" type="success" class="ml-2">最新</el-tag>
+          <el-tag v-if="isLatest(row, $index)" type="success" class="ml-2">
+            最新
+          </el-tag>
         </template>
       </el-table-column>
       <el-table-column label="大小" width="110">

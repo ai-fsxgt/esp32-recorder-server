@@ -72,6 +72,7 @@ export type LogReport = {
 };
 
 export type Firmware = {
+  chip_rev: number;
   version: string;
   size: number;
   note: string;
@@ -112,7 +113,7 @@ export const getLogReports = (params: object) =>
 export const getFirmware = () => http.get<Firmware[]>("/firmware");
 
 export const uploadFirmware = (data: FormData) =>
-  http.post(
+  http.post<{ chip_rev: number }>(
     "/firmware",
     { data, headers: { "Content-Type": "multipart/form-data" } },
     { timeout: 300000 }

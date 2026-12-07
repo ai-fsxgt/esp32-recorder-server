@@ -13,14 +13,16 @@ from app.api.media import media_path
 from app.db import get_session
 from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, MeetingRecipient, Room, RoomMember, User
 from app.security import ADMIN_TOKEN_TTL, create_token, require_admin, verify_password
-from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, latest_firmware_version, parse_version, scan_url
+from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, ChipRev, latest_firmware_version, parse_version, scan_url
 from app.storage import storage
 
 router = APIRouter(prefix="/admin/api")
 protected = APIRouter(dependencies=[Depends(require_admin)])
 
 # First byte of every ESP32 application image.
-_ESP_IMAGE_MAGIC = b"\xe9"
+_ESP_IMAGE_MAGIC = 0xE9
+# Image header bytes up to and including min_chip_rev_full (uint16 at offset 15, e.g. 300 for v3.0).
+_ESP_IMAGE_HEADER_SIZE = 17
 
 
 class Pagination(BaseModel):
@@ -363,11 +365,12 @@ async def list_firmware(session: AsyncSession = Depends(get_session)) -> list[di
     releases = (await session.scalars(select(FirmwareRelease).order_by(FirmwareRelease.created_at.desc()))).all()
     return [
         {
+            "chip_rev": r.chip_rev,
             "version": r.version,
             "size": r.size,
             "note": r.note,
             "created_at": r.created_at,
-            "url": f"/firmware/{r.version}.bin",
+            "url": f"/firmware/rev{r.chip_rev}/{r.version}.bin",
         }
         for r in releases
     ]
@@ -379,21 +382,26 @@ async def upload_firmware(
     file: UploadFile,
     note: Annotated[str, Form()] = "",
     session: AsyncSession = Depends(get_session),
-) -> dict[str, bool]:
+) -> dict[str, int]:
     if not VERSION_PATTERN.match(version):
         raise HTTPException(400, "版本号格式应为 主版本.次版本.修订号，例如 1.2.0")
-    latest = await latest_firmware_version(session)
-    if latest is not None and parse_version(version) <= parse_version(latest):
-        raise HTTPException(400, f"版本号必须高于当前最新版本 {latest}")
-    if await file.read(1) != _ESP_IMAGE_MAGIC:
+    header = await file.read(_ESP_IMAGE_HEADER_SIZE)
+    if len(header) < _ESP_IMAGE_HEADER_SIZE or header[0] != _ESP_IMAGE_MAGIC:
         raise HTTPException(400, "不是有效的固件文件")
+    rev = int.from_bytes(header[15:17], "little") // 100
+    if rev not in ChipRev:
+        raise HTTPException(400, f"不支持的芯片版本 v{rev}.x")
+    chip_rev = ChipRev(rev)
+    latest = await latest_firmware_version(session, chip_rev)
+    if latest is not None and parse_version(version) <= parse_version(latest):
+        raise HTTPException(400, f"版本号必须高于 v{chip_rev}.x 芯片当前最新版本 {latest}")
     await file.seek(0)
 
-    key = f"firmware/{version}.bin"
+    key = f"firmware/rev{chip_rev}/{version}.bin"
     await storage.put_stream(key, file.file, file.size, "application/octet-stream")
-    session.add(FirmwareRelease(version=version, object_key=key, size=file.size, note=note))
+    session.add(FirmwareRelease(chip_rev=chip_rev, version=version, object_key=key, size=file.size, note=note))
     await session.commit()
-    return {"ok": True}
+    return {"chip_rev": chip_rev}
 
 
 router.include_router(protected)
