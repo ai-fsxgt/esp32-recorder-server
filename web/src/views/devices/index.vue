@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { onMounted, reactive } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { getDevices } from "@/api/recorder";
+import { ElMessageBox } from "element-plus";
+import {
+  type Device,
+  bindPocoKey,
+  getDevices,
+  unbindPocoKey
+} from "@/api/recorder";
 import { usePagedList } from "@/utils/usePagedList";
+import { message } from "@/utils/message";
 import { formatDuration, formatTime, recorderStateText } from "@/utils/format";
 
 defineOptions({
@@ -15,6 +22,41 @@ const { items, total, loading, pagination, load, search } = usePagedList(
   getDevices,
   filters
 );
+
+const pocoDevice = ref<Device | null>(null);
+const apiKey = ref("");
+const binding = ref(false);
+
+function openPocoDialog(device: Device) {
+  pocoDevice.value = device;
+  apiKey.value = "";
+}
+
+async function onBind() {
+  const key = apiKey.value.trim();
+  if (!key) return;
+  binding.value = true;
+  try {
+    await bindPocoKey(pocoDevice.value.device_id, { api_key: key });
+  } finally {
+    binding.value = false;
+  }
+  message("鉴权通过，已绑定", { type: "success" });
+  pocoDevice.value = null;
+  load();
+}
+
+async function onUnbind() {
+  await ElMessageBox.confirm(
+    "解绑后，该设备之后的会议将使用全局 Poco 账号，确定解绑吗？",
+    "解绑",
+    { type: "warning" }
+  );
+  await unbindPocoKey(pocoDevice.value.device_id);
+  message("已解绑", { type: "success" });
+  pocoDevice.value = null;
+  load();
+}
 
 onMounted(load);
 </script>
@@ -80,12 +122,19 @@ onMounted(load);
         </template>
       </el-table-column>
       <el-table-column prop="reset_reason" label="上次重启原因" width="120" />
+      <el-table-column label="Poco 账号" width="100">
+        <template #default="{ row }">
+          <el-tag :type="row.poco_bound ? 'primary' : 'info'">
+            {{ row.poco_bound ? "已绑定" : "全局" }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="最后在线" width="170">
         <template #default="{ row }">{{
           formatTime(row.last_seen_at)
         }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column label="操作" width="220" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -111,6 +160,9 @@ onMounted(load);
           >
             日志
           </el-button>
+          <el-button link type="primary" @click="openPocoDialog(row)">
+            绑定账号
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -123,5 +175,36 @@ onMounted(load);
       layout="total, sizes, prev, pager, next"
       @change="load"
     />
+
+    <el-dialog
+      v-if="pocoDevice"
+      :model-value="true"
+      :title="`${pocoDevice.device_id} · 绑定 Poco 账号`"
+      width="480"
+      @close="pocoDevice = null"
+    >
+      <p class="mb-4 text-sm text-gray-500">
+        当前：{{ pocoDevice.poco_bound ? "已绑定独立账号" : "使用全局账号" }}
+      </p>
+      <el-form @submit.prevent="onBind">
+        <el-form-item label="API Key">
+          <el-input
+            v-model="apiKey"
+            type="password"
+            show-password
+            placeholder="输入 Poco API Key"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button v-if="pocoDevice.poco_bound" type="danger" @click="onUnbind">
+          解绑
+        </el-button>
+        <el-button @click="pocoDevice = null">取消</el-button>
+        <el-button type="primary" :loading="binding" @click="onBind">
+          确定
+        </el-button>
+      </template>
+    </el-dialog>
   </el-card>
 </template>

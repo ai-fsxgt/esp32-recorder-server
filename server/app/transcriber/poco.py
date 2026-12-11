@@ -23,23 +23,33 @@ _STATUS_MAP = {
 }
 
 
+async def _request_token(client: httpx.AsyncClient, api_key: str) -> httpx.Response:
+    return await client.post(
+        "/openapi/v1/auth/token", json={"grant_type": "api_key"}, headers={"Authorization": f"Bearer {api_key}"}
+    )
+
+
+async def verify_api_key(api_key: str) -> bool:
+    """Whether Poco accepts the API key."""
+    async with httpx.AsyncClient(base_url=settings.poco_base_url, timeout=15) as client:
+        response = await _request_token(client, api_key)
+    return response.is_success
+
+
 class PocoTranscriber(Transcriber):
-    """Poco AI notes, owned by a dedicated Poco account and shared with recipients by employee number."""
+    """Poco AI notes, owned by the API key's Poco account and shared with recipients by employee number."""
 
     name = "poco"
 
-    def __init__(self) -> None:
+    def __init__(self, api_key: str) -> None:
+        self._api_key = api_key
         self._client = httpx.AsyncClient(base_url=settings.poco_base_url, timeout=60)
         self._token: str | None = None
         self._token_refresh_at = 0.0
 
     async def _auth_headers(self) -> dict[str, str]:
         if self._token is None or time.monotonic() >= self._token_refresh_at:
-            response = await self._client.post(
-                "/openapi/v1/auth/token",
-                json={"grant_type": "api_key"},
-                headers={"Authorization": f"Bearer {settings.poco_api_key}"},
-            )
+            response = await _request_token(self._client, self._api_key)
             response.raise_for_status()
             data = response.json()
             self._token = data["access_token"]
