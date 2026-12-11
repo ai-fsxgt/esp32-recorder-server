@@ -26,6 +26,7 @@ export type Device = {
   recording_sec: number | null;
   sd_total_mb: number | null;
   sd_free_mb: number | null;
+  poco_bound: boolean;
   first_seen_at: string;
   last_seen_at: string;
 };
@@ -84,6 +85,12 @@ export const getDashboard = () => http.get<Dashboard>("/dashboard");
 
 export const getDevices = (params: object) =>
   http.get<Page<Device>>("/devices", { params });
+
+export const bindPocoKey = (deviceId: string, data: { api_key: string }) =>
+  http.request("put", `/devices/${deviceId}/poco-key`, { data });
+
+export const unbindPocoKey = (deviceId: string) =>
+  http.request("delete", `/devices/${deviceId}/poco-key`);
 
 export const getRooms = (params: object) =>
   http.get<Page<Room>>("/rooms", { params });

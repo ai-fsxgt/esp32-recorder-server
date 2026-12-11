@@ -15,6 +15,7 @@ from app.models import AdminUser, Device, FirmwareRelease, LogReport, Meeting, M
 from app.security import ADMIN_TOKEN_TTL, create_token, require_admin, verify_password
 from app.services import BEIJING, ONLINE_WINDOW, VERSION_PATTERN, ChipRev, latest_firmware_version, parse_version, scan_url
 from app.storage import storage
+from app.transcriber.poco import verify_api_key
 
 router = APIRouter(prefix="/admin/api")
 protected = APIRouter(dependencies=[Depends(require_admin)])
@@ -126,6 +127,7 @@ async def list_devices(
                 "recording_sec": d.recording_sec,
                 "sd_total_mb": d.sd_total_mb,
                 "sd_free_mb": d.sd_free_mb,
+                "poco_bound": d.poco_api_key is not None,
                 "first_seen_at": d.first_seen_at,
                 "last_seen_at": d.last_seen_at,
             }
@@ -133,6 +135,38 @@ async def list_devices(
         ],
         "total": total,
     }
+
+
+async def _get_device(session: AsyncSession, device_id: str) -> Device:
+    device = await session.get(Device, device_id)
+    if device is None:
+        raise HTTPException(404, "设备不存在")
+    return device
+
+
+class PocoKeyUpdate(BaseModel):
+    api_key: str = Field(min_length=1, max_length=255)
+
+
+@protected.put("/devices/{device_id}/poco-key")
+async def bind_poco_key(
+    device_id: str, body: PocoKeyUpdate, session: AsyncSession = Depends(get_session)
+) -> dict[str, bool]:
+    device = await _get_device(session, device_id)
+    api_key = body.api_key.strip()
+    if not await verify_api_key(api_key):
+        raise HTTPException(400, "API Key 鉴权失败，请检查后重试")
+    device.poco_api_key = api_key
+    await session.commit()
+    return {"ok": True}
+
+
+@protected.delete("/devices/{device_id}/poco-key")
+async def unbind_poco_key(device_id: str, session: AsyncSession = Depends(get_session)) -> dict[str, bool]:
+    device = await _get_device(session, device_id)
+    device.poco_api_key = None
+    await session.commit()
+    return {"ok": True}
 
 
 @protected.get("/rooms")
@@ -318,6 +352,7 @@ async def retry_meeting(meeting_id: int, session: AsyncSession = Depends(get_ses
     meeting.error_message = None
     meeting.transcriber = None
     meeting.transcriber_ref = None
+    meeting.poco_api_key = None
     meeting.view_url = None
     # Recipients told about the failure hear again once the retry finishes.
     await session.execute(

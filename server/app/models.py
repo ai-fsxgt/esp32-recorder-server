@@ -49,6 +49,8 @@ class Device(Base):
     recording_sec: Mapped[int | None] = mapped_column(Integer)
     sd_total_mb: Mapped[int | None] = mapped_column(Integer)
     sd_free_mb: Mapped[int | None] = mapped_column(Integer)
+    # Poco account this device's meetings go to; empty means the global POCO_API_KEY.
+    poco_api_key: Mapped[str | None] = mapped_column(String(255))
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
@@ -78,6 +80,8 @@ class Meeting(Base):
     status: Mapped[str] = mapped_column(String(16))
     transcriber: Mapped[str | None] = mapped_column(String(32))
     transcriber_ref: Mapped[str | None] = mapped_column(String(64))
+    # Device's Poco API key when submitted; polling and granting must use the account that owns the note.
+    poco_api_key: Mapped[str | None] = mapped_column(String(255))
     view_url: Mapped[str | None] = mapped_column(String(500))
     error_message: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

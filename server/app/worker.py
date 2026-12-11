@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import dingtalk
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Meeting, MeetingRecipient, Room, RoomMember, User
+from app.models import Device, Meeting, MeetingRecipient, Room, RoomMember, User
 from app.services import BEIJING, format_duration, format_started_at, scan_url, unsubscribe_url
 from app.storage import storage
 from app.transcriber.base import Transcriber
@@ -35,6 +35,17 @@ NOTIFY_BATCH = 50
 NOTIFY_SLEEP_SEC = 10
 # DingTalk accepts at most this many receivers per work notification.
 NOTIFY_RECEIVERS = 100
+
+# One client per Poco account, so each keeps its own access token.
+_transcribers: dict[str, Transcriber] = {}
+
+
+def _transcriber(poco_api_key: str | None) -> Transcriber:
+    """Devices and meetings without their own Poco API key use the global one."""
+    api_key = poco_api_key or settings.poco_api_key
+    if api_key not in _transcribers:
+        _transcribers[api_key] = PocoTranscriber(api_key)
+    return _transcribers[api_key]
 
 
 async def _claim_meeting() -> Meeting | None:
@@ -75,9 +86,11 @@ async def _transcode(recording: Path, mp3: Path) -> None:
         raise RuntimeError(f"ffmpeg failed: {stderr.decode(errors='replace')[-500:]}")
 
 
-async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
+async def _process(meeting: Meeting) -> None:
     async with SessionLocal() as session:
         room_name = await session.scalar(select(Room.name).where(Room.id == meeting.room_id))
+        poco_api_key = await session.scalar(select(Device.poco_api_key).where(Device.device_id == meeting.device_id))
+    transcriber = _transcriber(poco_api_key)
     title = f"{room_name} {meeting.started_at.astimezone(BEIJING):%Y-%m-%d %H:%M}"
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -104,6 +117,7 @@ async def _process(meeting: Meeting, transcriber: Transcriber) -> None:
                 status="queued",
                 transcriber=transcriber.name,
                 transcriber_ref=ref,
+                poco_api_key=poco_api_key,
                 error_message=None,
                 locked_until=None,
                 next_run_at=func.now() + POLL_INTERVAL,
@@ -143,7 +157,7 @@ async def _record_failure(meeting: Meeting, error: str) -> None:
         await session.commit()
 
 
-async def process_loop(transcriber: Transcriber) -> None:
+async def process_loop() -> None:
     while True:
         meeting = await _claim_meeting()
         if meeting is None:
@@ -151,20 +165,20 @@ async def process_loop(transcriber: Transcriber) -> None:
             continue
         logger.info("Processing meeting %s (attempt %s)", meeting.id, meeting.attempts)
         try:
-            await _process(meeting, transcriber)
+            await _process(meeting)
         except Exception as e:
             logger.exception("Meeting %s failed", meeting.id)
             await _record_failure(meeting, f"{type(e).__name__}: {e}")
 
 
-async def poll_loop(transcriber: Transcriber) -> None:
+async def poll_loop() -> None:
     while True:
         async with SessionLocal() as session:
             meetings = (
                 await session.scalars(
                     select(Meeting)
                     .where(
-                        Meeting.transcriber == transcriber.name,
+                        Meeting.transcriber == PocoTranscriber.name,
                         Meeting.status.in_(POLLING_STATUSES),
                         Meeting.next_run_at <= func.now(),
                     )
@@ -176,7 +190,7 @@ async def poll_loop(transcriber: Transcriber) -> None:
             for meeting in meetings:
                 meeting.next_run_at = func.now() + POLL_INTERVAL
                 try:
-                    result = await transcriber.get_status(meeting.transcriber_ref)
+                    result = await _transcriber(meeting.poco_api_key).get_status(meeting.transcriber_ref)
                 except Exception:
                     logger.exception("Polling meeting %s failed", meeting.id)
                     continue
@@ -217,7 +231,7 @@ def _notification(meeting: Meeting, room: Room, member: bool) -> dict[str, Any]:
     }
 
 
-async def _notify(meeting_id: int, transcriber: Transcriber) -> None:
+async def _notify(meeting_id: int) -> None:
     """Grant the meeting's new recipients access to the minutes, then send them a work notification."""
     async with SessionLocal() as session:
         # A retry may have reopened the meeting since it was listed.
@@ -244,7 +258,7 @@ async def _notify(meeting_id: int, transcriber: Transcriber) -> None:
         if meeting.status == "completed":
             pending = [(recipient, user) for recipient, user in rows if recipient.granted_at is None]
             if pending:
-                result = await transcriber.grant(
+                result = await _transcriber(meeting.poco_api_key).grant(
                     meeting.transcriber_ref, [(user.job_number, user.name) for _, user in pending]
                 )
                 meeting.view_url = result.view_url
@@ -277,7 +291,7 @@ async def _notify(meeting_id: int, transcriber: Transcriber) -> None:
         await session.commit()
 
 
-async def notify_loop(transcriber: Transcriber) -> None:
+async def notify_loop() -> None:
     while True:
         async with SessionLocal() as session:
             meeting_ids = (
@@ -295,7 +309,7 @@ async def notify_loop(transcriber: Transcriber) -> None:
             ).all()
         for meeting_id in meeting_ids:
             try:
-                await _notify(meeting_id, transcriber)
+                await _notify(meeting_id)
             except Exception:
                 logger.exception("Notifying recipients of meeting %s failed", meeting_id)
         await asyncio.sleep(NOTIFY_SLEEP_SEC)
@@ -328,6 +342,5 @@ async def cleanup_loop() -> None:
 
 
 async def run_worker() -> None:
-    transcriber = PocoTranscriber()
-    loops = [process_loop(transcriber) for _ in range(settings.transcode_concurrency)]
-    await asyncio.gather(*loops, poll_loop(transcriber), notify_loop(transcriber), cleanup_loop())
+    loops = [process_loop() for _ in range(settings.transcode_concurrency)]
+    await asyncio.gather(*loops, poll_loop(), notify_loop(), cleanup_loop())
