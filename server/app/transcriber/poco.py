@@ -91,7 +91,10 @@ class PocoTranscriber(Transcriber):
             data = await self._call(
                 "POST",
                 f"/api/v1/ai-notes/{ref}/share-grants",
-                {"users": [{"employee_no": number, "name": name} for number, name in batch]},
+                {
+                    "users": [{"employee_no": number, "name": name} for number, name in batch],
+                    "edit_enabled": True,
+                },
             )
             skipped.update({item["employee_no"]: item["reason"] for item in data["skipped"]})
         return GrantResult(view_url=f"{settings.poco_web_url}/zh/share/s/{data['share_code']}", skipped=skipped)
