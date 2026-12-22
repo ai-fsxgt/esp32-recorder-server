@@ -9,7 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,11 +110,11 @@ async def scan_page(code: str, request: Request, session: AsyncSession = Depends
     # Scanning again retries a refused grant, e.g. once the person's Poco account is ready.
     await session.execute(
         pg_insert(MeetingRecipient)
-        .values(meeting_id=meeting.id, user_id=user.id)
+        .values(meeting_id=meeting.id, user_id=user.id, scanned_at=func.now())
         .on_conflict_do_update(
             index_elements=["meeting_id", "user_id"],
-            set_={"grant_error": None},
-            where=MeetingRecipient.grant_error.is_not(None),
+            set_={"grant_error": None, "scanned_at": func.coalesce(MeetingRecipient.scanned_at, func.now())},
+            where=or_(MeetingRecipient.grant_error.is_not(None), MeetingRecipient.scanned_at.is_(None)),
         )
     )
     if room.auto_push:
@@ -129,7 +129,7 @@ async def scan_page(code: str, request: Request, session: AsyncSession = Depends
 
 @router.get("/m/{code}/detail")
 async def meeting_detail(code: str, request: Request, session: AsyncSession = Depends(get_session)) -> Response:
-    """Read-only view of one of the visitor's meetings; unlike scanning it never changes room membership."""
+    """One of the visitor's meetings; unlike scanning, it does not make them a participant or room member."""
     user_id = session_user_id(request)
     if user_id is None:
         return _login_redirect(f"/m/{code}/detail")
@@ -140,6 +140,17 @@ async def meeting_detail(code: str, request: Request, session: AsyncSession = De
     )
     if meeting is None:
         return _message_page(request, "没有找到这场会议，或你不是这场会议的纪要接收人", 404)
+    # The page asks people without a Poco account to refresh once they have one, so opening it retries the grant.
+    await session.execute(
+        update(MeetingRecipient)
+        .where(
+            MeetingRecipient.meeting_id == meeting.id,
+            MeetingRecipient.user_id == user_id,
+            MeetingRecipient.grant_error.is_not(None),
+        )
+        .values(grant_error=None)
+    )
+    await session.commit()
     return await _meeting_page(request, session, meeting, user_id)
 
 

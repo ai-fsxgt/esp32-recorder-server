@@ -163,6 +163,13 @@ class MeetingRecipient(Base):
             "meeting_id",
             postgresql_where=text("notified_at IS NULL AND grant_error IS NULL"),
         ),
+        Index(
+            "ix_meeting_recipients_participants",
+            "meeting_id",
+            postgresql_where=text(
+                "scanned_at IS NOT NULL AND participant_added_at IS NULL AND participant_error IS NULL"
+            ),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -172,6 +179,12 @@ class MeetingRecipient(Base):
     # Why the transcriber refused access; such recipients get no notification.
     grant_error: Mapped[str | None] = mapped_column(String(32))
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # First scan of this meeting's QR code; empty for room members who only receive the minutes.
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set once, so people later removed from the notes by hand are not added back.
+    participant_added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why the transcriber refused to list the person as a participant; not retried.
+    participant_error: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
