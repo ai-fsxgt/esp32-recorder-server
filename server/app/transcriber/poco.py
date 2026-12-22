@@ -11,6 +11,8 @@ from app.transcriber.base import GrantResult, TranscriptionStatus, Transcriber
 _CONTENT_TYPE = "audio/mpeg"
 # Most people Poco grants in one request.
 _GRANT_BATCH = 100
+# Adding a participant fails for good: note not editable, note deleted, invalid name.
+_PARTICIPANT_REFUSED = (403, 404, 422)
 # Poco AI note status -> our status.
 _STATUS_MAP = {
     "uploading": "queued",
@@ -98,3 +100,14 @@ class PocoTranscriber(Transcriber):
             )
             skipped.update({item["employee_no"]: item["reason"] for item in data["skipped"]})
         return GrantResult(view_url=f"{settings.poco_web_url}/zh/share/s/{data['share_code']}", skipped=skipped)
+
+    async def add_participant(self, ref: str, name: str) -> str | None:
+        # Fetched outside the try: a refused API key can be fixed, so it must not count as refusing the person.
+        await self._auth_headers()
+        try:
+            await self._call("POST", f"/api/v1/ai-notes/{ref}/scanned-participants", {"name": name})
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in _PARTICIPANT_REFUSED:
+                return f"HTTP {e.response.status_code}"
+            raise
+        return None

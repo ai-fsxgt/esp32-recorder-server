@@ -31,3 +31,7 @@ class Transcriber(ABC):
     @abstractmethod
     async def grant(self, ref: str, people: list[tuple[str, str]]) -> GrantResult:
         """Let people, given as (employee number, name), open the completed notes."""
+
+    @abstractmethod
+    async def add_participant(self, ref: str, name: str) -> str | None:
+        """List a person who scanned the meeting's QR code in the notes; returns why the provider refused, if it did."""

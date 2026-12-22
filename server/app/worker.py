@@ -33,8 +33,16 @@ IDLE_SLEEP_SEC = 5
 CLEANUP_SLEEP_SEC = 3600
 NOTIFY_BATCH = 50
 NOTIFY_SLEEP_SEC = 10
+PARTICIPANT_SLEEP_SEC = 5
 # DingTalk accepts at most this many receivers per work notification.
 NOTIFY_RECEIVERS = 100
+
+# Recipients who scanned the QR code but are not listed in the notes yet.
+PARTICIPANT_PENDING = (
+    MeetingRecipient.scanned_at.is_not(None),
+    MeetingRecipient.participant_added_at.is_(None),
+    MeetingRecipient.participant_error.is_(None),
+)
 
 # One client per Poco account, so each keeps its own access token.
 _transcribers: dict[str, Transcriber] = {}
@@ -216,7 +224,8 @@ def _notification(meeting: Meeting, room: Room, member: bool) -> dict[str, Any]:
     buttons = [
         {"title": "查看纪要", "action_url": meeting.view_url}
         if completed
-        else {"title": "查看详情", "action_url": scan_url(meeting.scan_code)}
+        # Not the scan page itself, which would record the reader as having scanned.
+        else {"title": "查看详情", "action_url": f"{scan_url(meeting.scan_code)}/detail"}
     ]
     if member:
         buttons.append({"title": "不再推送本会议室", "action_url": unsubscribe_url(room)})
@@ -229,6 +238,46 @@ def _notification(meeting: Meeting, room: Room, member: bool) -> dict[str, Any]:
             "btn_json_list": buttons,
         },
     }
+
+
+async def _add_participant(recipient_id: int) -> None:
+    """List one person who scanned the meeting's QR code as a participant in its notes."""
+    async with SessionLocal() as session:
+        recipient = await session.scalar(
+            select(MeetingRecipient)
+            .where(MeetingRecipient.id == recipient_id, *PARTICIPANT_PENDING)
+            .with_for_update(skip_locked=True)
+        )
+        if recipient is None:
+            return
+        meeting = await session.get(Meeting, recipient.meeting_id)
+        user = await session.get(User, recipient.user_id)
+        error = await _transcriber(meeting.poco_api_key).add_participant(meeting.transcriber_ref, user.name)
+        if error is None:
+            recipient.participant_added_at = func.now()
+        else:
+            recipient.participant_error = error
+            logger.warning("Poco refused recipient %s for meeting %s: %s", recipient.id, meeting.id, error)
+        await session.commit()
+
+
+async def participant_loop() -> None:
+    while True:
+        async with SessionLocal() as session:
+            recipient_ids = (
+                await session.scalars(
+                    select(MeetingRecipient.id)
+                    .join(Meeting, Meeting.id == MeetingRecipient.meeting_id)
+                    .where(*PARTICIPANT_PENDING, Meeting.status == "completed")
+                    .order_by(MeetingRecipient.scanned_at)
+                )
+            ).all()
+        for recipient_id in recipient_ids:
+            try:
+                await _add_participant(recipient_id)
+            except Exception:
+                logger.exception("Adding recipient %s as participant failed", recipient_id)
+        await asyncio.sleep(PARTICIPANT_SLEEP_SEC)
 
 
 async def _notify(meeting_id: int) -> None:
@@ -252,6 +301,8 @@ async def _notify(meeting_id: int) -> None:
                     MeetingRecipient.notified_at.is_(None),
                     MeetingRecipient.grant_error.is_(None),
                 )
+                # People participant_loop is working on wait for the next round instead of holding this one up.
+                .with_for_update(skip_locked=True, of=MeetingRecipient)
             )
         ).all()
 
@@ -343,4 +394,4 @@ async def cleanup_loop() -> None:
 
 async def run_worker() -> None:
     loops = [process_loop() for _ in range(settings.transcode_concurrency)]
-    await asyncio.gather(*loops, poll_loop(), notify_loop(), cleanup_loop())
+    await asyncio.gather(*loops, poll_loop(), participant_loop(), notify_loop(), cleanup_loop())
